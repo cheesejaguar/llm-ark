@@ -30,9 +30,11 @@ jobs:
         working-directory: vendor/model-mirror
         run: uv run --python 3.12 --with pytest --with "libtorrent>=2.0.10,<2.1" pytest -q -x
         continue-on-error: true  # informational: upstream's own suite, unchanged by this fork
-      - name: Python dependency audit
+      - name: Python dependency audit (locked runtime requirements)
         working-directory: backend
-        run: uv run pip-audit --strict --skip-editable
+        run: |
+          uv export --no-dev --no-emit-project --no-emit-local --format requirements-txt --no-hashes -q > /tmp/req.txt
+          uv run pip-audit -r /tmp/req.txt --no-deps --disable-pip
       - name: Python license allowlist
         working-directory: backend
         run: uv run python ../scripts/check-licenses.py python

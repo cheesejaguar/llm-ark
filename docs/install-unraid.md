@@ -23,9 +23,16 @@ machines.
 
 ## 2. Install the container
 
-Until the template is listed in Community Applications, add it manually:
-Docker → Add Container → Template → paste the URL of `unraid/llm-ark.xml` from your fork
-(replace `OWNER` in the template with the account that publishes the image).
+Until the template is listed in Community Applications, add it manually. On the Unraid
+console:
+
+```bash
+curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-llm-ark.xml \
+  https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/unraid/llm-ark.xml
+```
+
+Then Docker → Add Container → Template → **llm-ark**. The image is
+`ghcr.io/cheesejaguar/llm-ark:0.1.0`.
 
 Mappings (defaults in the template):
 
@@ -74,7 +81,7 @@ Never port-forward 8275 to the internet. See `docs/access.md`.
 
 ## Upgrades and rollback
 
-- Pin a version tag in the template (`ghcr.io/OWNER/llm-ark:0.1.0`), not `latest`.
+- Pin a version tag in the template (`ghcr.io/cheesejaguar/llm-ark:0.1.0`), not `latest`.
 - Before upgrading: Settings → **Back up catalog now** (writes a consistent SQLite copy to
   `ModelArchive/.llm-ark/catalog-backups/`).
 - Change the tag and apply. Catalog migrations run at start-up and only move forward.

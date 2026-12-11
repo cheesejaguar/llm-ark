@@ -31,9 +31,7 @@
 - Running as 99:100 against real `/mnt/user` shares, shfs (FUSE) rename behaviour for the atomic
   publish on a multi-disk share, hard links for repair on user shares, Minimum Free Space behaviour
   with large shards, SQLite on `/mnt/user/appdata` vs `/mnt/cache/appdata`.
-- The Docker image itself has not been built here; GHCR publishing, signing and attestation are
-  configured but have not run. `OWNER` placeholders in `unraid/llm-ark.xml`, `compose.yaml` and the
-  Dockerfile label must be replaced with the publishing account.
+- The Docker image is built and published by GitHub Actions (`release.yml`), not on this machine.
 - Real gated/private models with a real token (tests use a fake Hub with fake tokens).
 - Large models (multi-GB, Xet transport) — only the 21 MB smoke model and local fixtures were used.
 
@@ -43,8 +41,8 @@
    then `colima start`), or use any Linux host with Docker.
 2. `scripts/smoke-compose.sh` — builds the image, runs Compose, archives the tiny model, restores into
    a `--network none` container with empty appdata, verifies.
-3. Push to GitHub, let CI run (`.github/workflows/ci.yml`), replace `OWNER`, tag `v0.1.0` to run the
-   release workflow (requires a `release` environment with approval).
+3. CI runs on every push; tagging `v*.*.*` runs the release workflow that publishes
+   `ghcr.io/cheesejaguar/llm-ark`.
 4. On Unraid: follow `docs/install-unraid.md` with a throwaway share first.
 
 ## 5-minute acceptance checklist

@@ -66,8 +66,16 @@ bytes rather than trusting a cached flag.
 - Explicit actions only: check for a new revision is read-only; archiving a new
   revision is a separate confirmed action; removal quarantines with undo; purge
   is separate and explicit.
-- No cloud account, telemetry, registry, inference server, or automatic
-  publishing or seeding in v1.
+- The Library is organised the way people think about models: lab → family →
+  version → release → builds, so every quantization (GGUF, AWQ, MLX…) of one
+  release sits together. Grouping comes from the publisher's declared base
+  model when there is one, and can be corrected by hand.
+- Discover (added at the owner's request, 2026-12-11) surfaces what is new and
+  popular on Hugging Face, like Overseerr does for films: labs act as channels
+  you can follow, and "For you" ranks picks with plain reasons. It reads public
+  listings anonymously when opened, caches them, and can be switched off.
+- No cloud account, telemetry, model registry service, inference server, or
+  automatic publishing or seeding in v1.
 - A checksum pass proves file integrity, not model quality or runtime
   compatibility; the UI must not imply otherwise.
 

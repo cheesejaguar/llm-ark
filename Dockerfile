@@ -34,7 +34,7 @@ FROM ${PYTHON_IMAGE} AS runtime
 LABEL org.opencontainers.image.title="LLM Ark" \
       org.opencontainers.image.description="Self-hosted Hugging Face model archive. Keep the weights when the cloud goes dark." \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.source="https://github.com/OWNER/llm-ark"
+      org.opencontainers.image.source="https://github.com/cheesejaguar/llm-ark"
 COPY --from=backend /opt/venv /opt/venv
 COPY --from=frontend /src/frontend/dist /opt/llm-ark/static
 COPY LICENSE NOTICE.md /opt/llm-ark/

@@ -38,6 +38,7 @@ Assumed trusted: the Unraid host and its root user, the Docker daemon, whoever c
 | Code execution from models | Payloads are bytes: no `transformers`, no pickle, no `trust_remote_code`; the worker hashes and copies only | `runner.py` |
 | Writing to the wrong place | Explicit enrollment of an empty, distinct mount; identity marker checked by the API and again by the worker right before writing and publishing; fail closed when missing or different | `storage.py`, `runner.py` |
 | Destroying good copies | New revisions are new folders; repair builds a hard-linked staging copy and swaps only after full verification; removal is a same-filesystem move with undo; purge only inside quarantine, path- and manifest-checked, typed confirmation | `runner.py`, `app.py` |
+| Discover data | Listing responses are untrusted: repo IDs validated, only names, numbers and tags rendered as text, no remote images or HTML, no token sent, bounded list sizes, 6 h cache, fetched only when the page is opened or refreshed, switch in Settings | `discover.py`, `Discover.tsx` |
 | Container escape impact | Non-root (99:100), read-only root, `cap-drop ALL`, `no-new-privileges`, bounded tmpfs, no Docker socket, no host network, no GPU | `Dockerfile`, `compose.yaml`, `unraid/llm-ark.xml` |
 | Supply chain | Locked Python and npm dependencies; base images pinned by digest; CI actions pinned by commit SHA; dependency, license and image scanning; SBOM; attested GHCR release from tags only | `.github/workflows/` |
 
@@ -65,3 +66,7 @@ Assumed trusted: the Unraid host and its root user, the Docker daemon, whoever c
   together; offline verification detects payload changes against the recorded manifest
   but not a coordinated rewrite of both. Keep an independent backup.
 - Publishing the port without TLS on an untrusted network exposes the login to sniffing.
+- Discover reveals to Hugging Face (as any anonymous visitor would) that this server
+  requested public model listings, and which followed lab names it asked about.
+- Grouping is heuristic when a repo declares no base model; a wrong group is cosmetic and
+  can be corrected, it never changes what is stored or verified.

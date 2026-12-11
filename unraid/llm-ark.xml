@@ -1,23 +1,23 @@
 <?xml version="1.0"?>
 <Container version="2">
   <!-- LLM Ark Community Applications template, based on unraid/unraid-community-apps-starter templates/example-app.xml.
-       Replace OWNER with the GitHub account that publishes the image before submitting to CA. Not yet submitted or accepted. -->
+       Not yet submitted to or accepted by Community Applications. -->
   <Name>llm-ark</Name>
-  <Repository>ghcr.io/OWNER/llm-ark:0.1.0</Repository>
-  <Registry>https://github.com/OWNER/llm-ark/pkgs/container/llm-ark</Registry>
+  <Repository>ghcr.io/cheesejaguar/llm-ark:0.1.0</Repository>
+  <Registry>https://github.com/cheesejaguar/llm-ark/pkgs/container/llm-ark</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Icon>https://raw.githubusercontent.com/OWNER/llm-ark/main/unraid/icon.png</Icon>
+  <Icon>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/unraid/icon.png</Icon>
   <!-- The port in WebUI is the container port. -->
   <WebUI>http://[IP]:[PORT:8275]</WebUI>
   <Overview>LLM Ark keeps exact, verified copies of Hugging Face models on your array so you still have the weights after a publisher changes or removes a model, or the internet goes down. Every revision is pinned to an immutable commit, downloaded completely (weights, config, tokenizer, model card, license), re-read from disk and hashed before it is saved, and can be verified offline at any time. Public models need no Hugging Face login. Built on a fork of xlr8harder/model-mirror (MIT). Not affiliated with Hugging Face.
 
 First run: open the Console for this container and run "llm-ark setup-code" to get a one-time code, then open the WebUI. Use a dedicated share for the archive (see Project page for the walkthrough). Do not expose this port to the internet; use Tailscale or an HTTPS reverse proxy for remote access.</Overview>
-  <Support>https://github.com/OWNER/llm-ark/issues</Support>
-  <Project>https://github.com/OWNER/llm-ark</Project>
-  <TemplateURL>https://raw.githubusercontent.com/OWNER/llm-ark/main/unraid/llm-ark.xml</TemplateURL>
-  <ReadMe>https://raw.githubusercontent.com/OWNER/llm-ark/main/README.md</ReadMe>
+  <Support>https://github.com/cheesejaguar/llm-ark/issues</Support>
+  <Project>https://github.com/cheesejaguar/llm-ark</Project>
+  <TemplateURL>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/unraid/llm-ark.xml</TemplateURL>
+  <ReadMe>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/README.md</ReadMe>
   <Category>Backup: Tools:Utilities AI:</Category>
   <ExtraSearchTerms>huggingface hugging face model archive backup llm weights mirror offline</ExtraSearchTerms>
   <Requires>A dedicated user share for the archive (for example ModelArchive). Internet access to download models; none needed to verify them.</Requires>

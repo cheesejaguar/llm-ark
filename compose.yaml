@@ -3,7 +3,7 @@
 services:
   llm-ark:
     build: .
-    image: ghcr.io/OWNER/llm-ark:0.1.0
+    image: ghcr.io/cheesejaguar/llm-ark:0.1.0
     container_name: llm-ark
     restart: unless-stopped
     user: "${PUID:-99}:${PGID:-100}"

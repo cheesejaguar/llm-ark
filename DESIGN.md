@@ -85,6 +85,28 @@ progress fills; quiet controls use ink.
 - **Dialogs:** native `<dialog>` for destructive confirmations only;
   focus returns to the invoking control.
 
+## Grouped Library
+
+The default arrangement ("By lab") is one semantic table with collapsible
+group rows: lab (tinted band), family + version, then the release. A release
+with one build is a single row (release name, with "Original · BF16 ·
+owner/repo" beneath); a release with several builds gets a header row ("70B
+Instruct · 2 builds of meta-llama/Llama-3.3-70B-Instruct") and one indented row
+per build, labelled by format and quantization levels. "List" keeps the flat
+sortable table. Disclosure buttons carry `aria-expanded`; each build link's
+accessible name ends with its repo ID.
+
+## Discover
+
+Labs as channels: a channel column (For you, Trending, Most downloaded, New
+builds of your models, followed labs, All labs) beside a ranked feed in the
+same register language as the Library: rank number, model name and lab, one
+line of facts (parameters, ≈ size at BF16, modality, downloads, likes, age,
+license, gated), and for picks a copper line of reasons. Actions are
+secondary buttons ("Add…", which opens the Add model preview pre-filled) and a
+quiet "Not interested". No posters, avatars or remote images. Below 1100px the
+channel column becomes a select.
+
 ## Signature: the integrity strip
 
 A slim (22px) strip in the inspector, one cell per file, cell width
