@@ -223,6 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("already_set_up", "An admin account already exists. Sign in instead.", 409)
         ip = client_ip(request, settings)
         authmod.rate_limit(state.db, f"setup:{ip}", limit=5, window=900, lockout=900)
+        authmod.validate_new_credentials(body.username, body.password)  # before the one-time code is spent
         authmod.consume_setup_code(state.db, body.setup_code, state.setup_file_code)
         user_id = authmod.create_admin(state.db, body.username, body.password)
         token, session = authmod.start_session(state.db, user_id, body.username, ip=ip,

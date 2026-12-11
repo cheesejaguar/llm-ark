@@ -207,6 +207,7 @@ class FakeHub:
         return self
 
     def stop(self) -> None:
+        self.down = True  # also refuse requests on already-open keep-alive connections
         if self._server:
             self._server.shutdown()
             self._server.server_close()

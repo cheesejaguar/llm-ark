@@ -258,7 +258,7 @@ def read_manifest(snapshot_dir: Path) -> SnapshotManifest:
     seen = set()
     for item in data.get("files", []):
         rel = str(item["path"])
-        safe_child(snapshot_dir, f"{data['payload_dir']}/{rel}")
+        _validate_rel(rel)
         if rel in seen:
             raise LayoutError(f"duplicate file in manifest: {rel}")
         seen.add(rel)
@@ -296,6 +296,16 @@ def read_manifest(snapshot_dir: Path) -> SnapshotManifest:
         upstream_version=str((data.get("upstream_engine") or {}).get("version") or ""),
         partial=bool(data.get("partial")),
     )
+
+
+def _validate_rel(rel: str) -> None:
+    """Syntax-only check of a payload path (filesystem state is judged by verification, not parsing)."""
+    from model_mirror.payload import PayloadPathError, validate_payload_path
+
+    try:
+        validate_payload_path(rel)
+    except PayloadPathError as exc:
+        raise LayoutError(f"unsafe path in manifest: {rel!r}") from exc
 
 
 def iso_now() -> str:

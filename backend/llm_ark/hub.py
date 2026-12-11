@@ -256,7 +256,12 @@ def _classify(exc: Exception, revision: str | None, has_token: bool) -> HubError
 
     if isinstance(exc, BlockedDestination):
         return HubError("blocked_destination", redact(str(exc)), 502)
-    if any(k in name for k in ("Connect", "Timeout", "Network", "Offline")) or isinstance(exc, OSError):
+    import httpx
+
+    if (
+        isinstance(exc, (httpx.TransportError, OSError))
+        or any(k in name for k in ("Connect", "Timeout", "Network", "Offline"))
+    ):
         return HubError(
             "hub_unreachable",
             "Hugging Face unreachable. Nothing was queued.",
