@@ -47,3 +47,17 @@ timeout = 300
 [tool.ruff]
 line-length = 110
 target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "S", "UP"]
+ignore = [
+  "S101",  # asserts are fine in tests
+  "S603",  # subprocess with argv lists is the intended, reviewed pattern (no shell)
+  "S104",  # binding 0.0.0.0 inside the container is intentional; compose publishes on loopback
+  "S108",  # /tmp paths are tmpfs mounts in the container
+  "B008",  # FastAPI Depends() in defaults
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "B"]
+"spikes/*" = ["S", "B"]
