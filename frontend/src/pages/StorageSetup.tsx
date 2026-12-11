@@ -43,39 +43,51 @@ export function StorageChecks({ info }: { info: StorageInfo }) {
   return (
     <dl className="checks">
       <div className="check">
-        <Mark tone={mountedOk ? 'ok' : 'bad'} />
-        <dt>Share mounted</dt>
+        <dt>
+          <Mark tone={mountedOk ? 'ok' : 'bad'} />
+          Share mounted
+        </dt>
         <dd>{mountedOk ? `${info.path} is a mounted share.` : info.detail}</dd>
       </div>
       <div className="check">
-        <Mark tone={info.readable ? 'ok' : 'bad'} />
-        <dt>Readable</dt>
+        <dt>
+          <Mark tone={info.readable ? 'ok' : 'bad'} />
+          Readable
+        </dt>
         <dd>{info.readable ? 'The container can list the folder.' : 'The container cannot read this folder.'}</dd>
       </div>
       <div className="check">
-        <Mark tone={info.state === 'read_only' ? 'bad' : info.state === 'ready' ? 'ok' : 'warn'} />
-        <dt>Writable</dt>
+        <dt>
+          <Mark tone={info.state === 'read_only' ? 'bad' : info.state === 'ready' ? 'ok' : 'warn'} />
+          Writable
+        </dt>
         <dd>{info.state === 'read_only' ? info.detail : info.state === 'ready' ? 'A test write and fsync succeeded just now.' : info.readable ? 'Checked with a test file when you set up the archive.' : 'Not checked yet.'}</dd>
       </div>
       <div className="check">
-        <Mark tone={info.free_bytes === null ? 'warn' : 'ok'} />
-        <dt>Free space</dt>
+        <dt>
+          <Mark tone={info.free_bytes === null ? 'warn' : 'ok'} />
+          Free space
+        </dt>
         <dd>
           {info.free_bytes === null ? 'Unknown.' : `${bytes(info.free_bytes)} free of ${bytes(info.total_bytes)}.`}
           {info.unraid_user_share ? ' This is an Unraid user share: free space is the total across disks, and each file must still fit on one disk.' : ''}
         </dd>
       </div>
       <div className="check">
-        <Mark tone={info.network_fs ? 'warn' : 'ok'} />
-        <dt>Filesystem</dt>
+        <dt>
+          <Mark tone={info.network_fs ? 'warn' : 'ok'} />
+          Filesystem
+        </dt>
         <dd>
           {info.fs_type ?? 'unknown'}
           {info.network_fs ? ' (network share: works, but run only one LLM Ark against it).' : ''}
         </dd>
       </div>
       <div className="check">
-        <Mark tone={existing ? 'ok' : 'warn'} />
-        <dt>Archive identity</dt>
+        <dt>
+          <Mark tone={existing ? 'ok' : 'warn'} />
+          Archive identity
+        </dt>
         <dd>
           {existing
             ? `Existing archive ${info.archive_id!.slice(0, 8)}${info.label ? ` (${info.label})` : ''}, created ${info.created_at ? date(Date.parse(info.created_at) / 1000) : 'earlier'}, ${info.existing_snapshots ?? 0} saved snapshots.`

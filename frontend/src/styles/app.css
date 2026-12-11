@@ -243,8 +243,10 @@ table.files { width: 100%; border-collapse: collapse; font-size: var(--t-sm); fo
 .card h2 { overflow-wrap: anywhere; }
 .form-row { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto; gap: 8px; align-items: end; }
 .checks { display: grid; gap: 0; border-top: 1px solid var(--rule); }
-.check { display: grid; grid-template-columns: 22px 160px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rule);
+.check { display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rule);
   font-size: var(--t-sm); align-items: start; }
+.check dt { display: flex; gap: 10px; align-items: flex-start; }
+.check dd { margin: 0; }
 .check .mark svg { width: 16px; height: 16px; }
 .check .mark.ok { color: var(--ok); }
 .check .mark.bad { color: var(--bad); }
@@ -301,7 +303,10 @@ dialog.dialog::backdrop { background: rgba(23, 24, 22, 0.42); }
 @media (max-width: 1099px) {
   :root { --rail: 64px; }
   .rail { padding: 16px 8px; align-items: center; }
-  .brand span, .nav a .label, .nav a .count, .capacity { display: none; }
+  .capacity { display: none; }
+  .brand span, .nav a .label, .nav a .count {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+  }
   .nav a { justify-content: center; padding: 0; width: 44px; height: 44px; }
   .nav a svg { width: 18px; height: 18px; }
   .library.with-inspector { grid-template-columns: minmax(0, 1fr); }
@@ -347,8 +352,8 @@ dialog.dialog::backdrop { background: rgba(23, 24, 22, 0.42); }
   .form-row { grid-template-columns: minmax(0, 1fr); }
   dl.facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   dl.facts dd { margin-bottom: 8px; }
-  .check { grid-template-columns: 22px minmax(0, 1fr); }
-  .check dd { grid-column: 2; }
+  .check { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .check dd { padding-left: 26px; }
   .actions .btn { min-height: 44px; }
   .btn { min-height: 44px; }
   .btn.small { min-height: 36px; }

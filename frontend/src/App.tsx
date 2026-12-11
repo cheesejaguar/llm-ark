@@ -102,15 +102,15 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
           <ArkMark /> <span>LLM Ark</span>
         </NavLink>
         <nav className="nav" aria-label="Primary">
-          <NavLink to="/library" aria-label="Library">
+          <NavLink to="/library">
             <LibraryIcon /> <span className="label">Library</span>
             {library.data ? <span className="count">{library.data.totals.models}</span> : null}
           </NavLink>
-          <NavLink to="/transfers" aria-label={activeTransfers ? `Transfers, ${activeTransfers} active` : 'Transfers'}>
+          <NavLink to="/transfers">
             <TransfersIcon /> <span className="label">Transfers</span>
             {activeTransfers ? <span className="count">{activeTransfers} active</span> : null}
           </NavLink>
-          <NavLink to="/settings" aria-label="Settings">
+          <NavLink to="/settings">
             <SettingsIcon /> <span className="label">Settings</span>
           </NavLink>
         </nav>

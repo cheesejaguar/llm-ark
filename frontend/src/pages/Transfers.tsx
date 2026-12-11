@@ -26,8 +26,9 @@ function jobLine(j: Job, liveBytes?: number, liveTotal?: number | null, liveRate
     const parts = [PHASE[j.phase ?? 'starting'] ?? j.phase, total ? `${bytes(done)} of ${bytes(total)}` : null];
     const r = rate(liveRate ?? j.rate_bps);
     if (r) parts.push(r);
-    const eta = duration(liveEta ?? j.eta_seconds);
-    if (eta) parts.push(`about ${eta} left`);
+    const etaSeconds = liveEta ?? j.eta_seconds;
+    const eta = duration(etaSeconds);
+    if (eta) parts.push(etaSeconds !== null && etaSeconds !== undefined && etaSeconds < 60 ? 'less than a minute left' : `about ${eta} left`);
     return parts.filter(Boolean).join(' · ');
   }
   if (j.state === 'succeeded') return `Finished ${ago(j.finished_at)}`;
@@ -241,7 +242,7 @@ export function TransferDetail() {
           ) : null}
           <section className="stack-sm" aria-label="Log">
             <h2 style={{ fontSize: 'var(--t-md)' }}>Log</h2>
-            <div className="log" tabIndex={0} aria-label="Job log, secrets redacted">
+            <div className="log" role="log" tabIndex={0} aria-label="Job log, secrets redacted">
               {(log.data?.lines ?? []).map((l) => (
                 <div key={l.id} className={l.level}>
                   {new Date(l.ts * 1000).toLocaleTimeString()} {l.message}

@@ -1,0 +1,16 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+dev-data
+docs/screenshots
+design
+.git
+.claude
+.impeccable
+*.sqlite3*
+.env

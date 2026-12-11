@@ -1,0 +1,108 @@
+# CI for pull requests and main. Read-only token; never publishes anything.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: "0.13.6" }
+      - name: Sync locked environment
+        working-directory: backend
+        run: uv sync --locked --python 3.12
+      - name: Lint (pyflakes, bugbear, bandit rules)
+        working-directory: backend
+        run: uv run ruff check llm_ark tests
+      - name: Integration tests (fake Hub, real upstream code)
+        working-directory: backend
+        run: uv run pytest -q
+      - name: Upstream model-mirror test suite at the pinned commit
+        working-directory: vendor/model-mirror
+        run: uv run --python 3.12 --with pytest --with "libtorrent>=2.0.10,<2.1" pytest -q -x
+        continue-on-error: true  # informational: upstream's own suite, unchanged by this fork
+      - name: Python dependency audit
+        working-directory: backend
+        run: uv run pip-audit --strict --skip-editable
+      - name: Python license allowlist
+        working-directory: backend
+        run: uv run python ../scripts/check-licenses.py python
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "22", cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with: { version: "0.13.6" }
+      - run: npm ci --ignore-scripts
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: frontend
+      - name: npm license allowlist
+        run: python3 scripts/check-licenses.py npm
+      - name: Browser E2E, axe and screenshots
+        working-directory: frontend
+        run: |
+          (cd ../backend && uv sync --locked --python 3.12)
+          npx playwright install --with-deps chromium
+          npx playwright test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: playwright
+          path: |
+            frontend/playwright-report
+            docs/screenshots
+          retention-days: 14
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build linux/amd64 image (not pushed)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: llm-ark:ci
+      - name: Container smoke test (no network, empty mounts)
+        run: |
+          mkdir -p /tmp/ark/config /tmp/ark/archive && sudo chown 99:100 /tmp/ark/config /tmp/ark/archive
+          docker run -d --name ark --network none --read-only --tmpfs /tmp:rw,size=256m --cap-drop=ALL \
+            --security-opt no-new-privileges:true -v /tmp/ark/config:/config -v /tmp/ark/archive:/archive llm-ark:ci
+          for i in $(seq 1 30); do docker exec ark python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8275/api/health')" && break; sleep 1; done
+          docker exec ark llm-ark status
+          test "$(docker exec ark id -u)" = "99"
+          docker rm -f ark
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@cbc38865ddc58538a945a03d89c790e960422bf2 # v0.24.4
+        with:
+          image: llm-ark:ci
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+      - name: Image vulnerability scan
+        uses: anchore/scan-action@82049099348cd4edcc94d22cafd8f1e9f8493321 # v7.4.3
+        with:
+          image: llm-ark:ci
+          fail-build: true
+          severity-cutoff: critical
+          only-fixed: true

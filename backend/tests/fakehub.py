@@ -55,6 +55,7 @@ class FakeHub:
         self.corrupt_once: set[tuple[str, str]] = set()
         self.requests: list[tuple[str, str, bool]] = []
         self.down = False
+        self.before_route = None  # optional hook(handler, path) -> bool (True = handled)
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -68,7 +69,7 @@ class FakeHub:
         self.repos[repo_id] = repo
         return repo
 
-    def start(self) -> FakeHub:
+    def start(self, port: int = 0) -> FakeHub:
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -113,6 +114,8 @@ class FakeHub:
                 if hub.down:
                     self.close_connection = True
                     self.connection.close()
+                    return
+                if hub.before_route is not None and hub.before_route(self, urlparse(self.path).path):
                     return
                 parsed = urlparse(self.path)
                 parts = [unquote(p) for p in parsed.path.split("/") if p]
@@ -200,7 +203,10 @@ class FakeHub:
             def do_HEAD(self):
                 self._route(head=True)
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            def do_POST(self):
+                self._route()
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()

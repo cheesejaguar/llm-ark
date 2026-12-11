@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <!-- LLM Ark Community Applications template, based on unraid/unraid-community-apps-starter templates/example-app.xml.
+       Replace OWNER with the GitHub account that publishes the image before submitting to CA. Not yet submitted or accepted. -->
+  <Name>llm-ark</Name>
+  <Repository>ghcr.io/OWNER/llm-ark:0.1.0</Repository>
+  <Registry>https://github.com/OWNER/llm-ark/pkgs/container/llm-ark</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Icon>https://raw.githubusercontent.com/OWNER/llm-ark/main/unraid/icon.png</Icon>
+  <!-- The port in WebUI is the container port. -->
+  <WebUI>http://[IP]:[PORT:8275]</WebUI>
+  <Overview>LLM Ark keeps exact, verified copies of Hugging Face models on your array so you still have the weights after a publisher changes or removes a model, or the internet goes down. Every revision is pinned to an immutable commit, downloaded completely (weights, config, tokenizer, model card, license), re-read from disk and hashed before it is saved, and can be verified offline at any time. Public models need no Hugging Face login. Built on a fork of xlr8harder/model-mirror (MIT). Not affiliated with Hugging Face.
+
+First run: open the Console for this container and run "llm-ark setup-code" to get a one-time code, then open the WebUI. Use a dedicated share for the archive (see Project page for the walkthrough). Do not expose this port to the internet; use Tailscale or an HTTPS reverse proxy for remote access.</Overview>
+  <Support>https://github.com/OWNER/llm-ark/issues</Support>
+  <Project>https://github.com/OWNER/llm-ark</Project>
+  <TemplateURL>https://raw.githubusercontent.com/OWNER/llm-ark/main/unraid/llm-ark.xml</TemplateURL>
+  <ReadMe>https://raw.githubusercontent.com/OWNER/llm-ark/main/README.md</ReadMe>
+  <Category>Backup: Tools:Utilities AI:</Category>
+  <ExtraSearchTerms>huggingface hugging face model archive backup llm weights mirror offline</ExtraSearchTerms>
+  <Requires>A dedicated user share for the archive (for example ModelArchive). Internet access to download models; none needed to verify them.</Requires>
+  <Changes>0.1.0: first release candidate.</Changes>
+  <Date>2026-12-11</Date>
+  <Beta>true</Beta>
+  <MinVer>6.12.0</MinVer>
+  <License>MIT (this app). Archived models keep their own licenses.</License>
+  <!-- Hardening: non-root user (nobody:users), read-only root, bounded tmpfs, no capabilities, no new privileges. -->
+  <ExtraParams>--user 99:100 --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m,mode=1777 --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=256</ExtraParams>
+  <PostArgs/>
+  <Config Name="WebUI port" Target="8275" Default="8275" Mode="tcp" Description="Port for the web interface. Publishing a port makes it reachable from every device that can reach this server; it does not limit access to your LAN." Type="Port" Display="always" Required="true" Mask="false">8275</Config>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/llm-ark" Mode="rw" Description="Catalog database, job log, sessions and settings. Keep on the cache pool (an exclusive share or /mnt/cache/appdata is best for SQLite). Never put this on a network share." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/llm-ark</Config>
+  <Config Name="Model archive" Target="/archive" Default="/mnt/user/ModelArchive" Mode="rw" Description="Where models are saved. Use a dedicated share (Primary storage: Array, no secondary/cache) with Minimum Free Space larger than the largest model file you expect. LLM Ark only writes after you explicitly set this folder up in the WebUI." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/ModelArchive</Config>
+  <Config Name="Export folder (optional)" Target="/export" Default="" Mode="rw" Description="Optional separate folder for verified copies of a model (for example a share another machine reads). Leave empty to disable. Set LLM_ARK_EXPORT_DIR to /export when you map it." Type="Path" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="LLM_ARK_EXPORT_DIR" Target="LLM_ARK_EXPORT_DIR" Default="" Description="Set to /export only if you mapped the export folder above." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="LLM_ARK_COOKIE_SECURE" Target="LLM_ARK_COOKIE_SECURE" Default="false" Description="Set to true when you reach LLM Ark only through HTTPS (reverse proxy or Tailscale Serve)." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+  <Config Name="LLM_ARK_PUBLIC_ORIGINS" Target="LLM_ARK_PUBLIC_ORIGINS" Default="" Description="Comma-separated HTTPS origins a reverse proxy serves LLM Ark on, e.g. https://ark.example.ts.net" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="LLM_ARK_TRUSTED_PROXIES" Target="LLM_ARK_TRUSTED_PROXIES" Default="" Description="IP or CIDR of your reverse proxy. Forwarded headers are ignored unless this is set." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+</Container>

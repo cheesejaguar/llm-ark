@@ -164,6 +164,10 @@ class Supervisor:
                     return {"job": catalog.job_dict(self.db, again["id"]), "created": False}
             raise
         self._log(job_id, f"Queued {kind} of {repo_id}" + (f" at {commit[:12]}" if commit else ""))
+        if kind in {"archive", "repair"}:
+            path, source = token_source(self.settings)
+            self._log(job_id, "Using the saved read-only Hugging Face token." if path else
+                      "No Hugging Face token configured; using public access.")
         self.broker.publish("job", job_id=job_id, state="queued", repo_id=repo_id, kind=kind)
         self.wake()
         return {"job": catalog.job_dict(self.db, job_id), "created": True}
@@ -531,6 +535,9 @@ class Supervisor:
             del sink[:-50]
             if any(noise in line for noise in ("it/s]", "B/s]", "%|")):
                 continue
+            if "no Hugging Face token found" in line:
+                continue  # upstream CLI advice; LLM Ark logs its own access mode
+
             self._log(job_id, line[:500], "debug")
 
     def _terminate(self, proc: subprocess.Popen) -> None:
@@ -585,7 +592,8 @@ class RateMeter:
         now = time.monotonic()
         if self.last_t is not None and now > self.last_t:
             instant = max(0, done - self.last_b) / (now - self.last_t)
-            self.rate = instant if self.rate is None else 0.8 * self.rate + 0.2 * instant
+            # Hub HTTP writes land in 10 MB chunks, so smooth hard over ~15 samples.
+            self.rate = instant if self.rate is None else 0.9 * self.rate + 0.1 * instant
             self.samples += 1
         self.last_t, self.last_b = now, done
         eta = None

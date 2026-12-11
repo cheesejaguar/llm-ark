@@ -218,7 +218,7 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
               {active.phase === 'verifying' ? 'Verifying' : active.state === 'queued' ? 'Queued' : 'Downloading'} · {bytes(done)}
               {total ? ` of ${bytes(total)}` : ''}
               {rate(lp?.rate_bps ?? active.rate_bps) ? ` · ${rate(lp?.rate_bps ?? active.rate_bps)}` : ''}
-              {duration(lp?.eta_seconds ?? active.eta_seconds) ? ` · about ${duration(lp?.eta_seconds ?? active.eta_seconds)} left` : ''}
+              {duration(lp?.eta_seconds ?? active.eta_seconds) ? ((lp?.eta_seconds ?? active.eta_seconds ?? 0) < 60 ? ' · less than a minute left' : ` · about ${duration(lp?.eta_seconds ?? active.eta_seconds)} left`) : ''}
             </span>
             <span className="spacer" />
             <Link to={`/transfers/${active.job_id}`}>Open transfer</Link>

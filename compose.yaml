@@ -1,0 +1,25 @@
+# Local / generic Docker Compose. Published on loopback only by default.
+# For LAN access put HTTPS in front (see docs/access.md) instead of widening the bind.
+services:
+  llm-ark:
+    build: .
+    image: ghcr.io/OWNER/llm-ark:0.1.0
+    container_name: llm-ark
+    restart: unless-stopped
+    user: "${PUID:-99}:${PGID:-100}"
+    ports:
+      - "127.0.0.1:${LLM_ARK_HOST_PORT:-8275}:8275"
+    environment:
+      LLM_ARK_COOKIE_SECURE: "${LLM_ARK_COOKIE_SECURE:-false}"
+      LLM_ARK_PUBLIC_ORIGINS: "${LLM_ARK_PUBLIC_ORIGINS:-}"
+      LLM_ARK_TRUSTED_PROXIES: "${LLM_ARK_TRUSTED_PROXIES:-}"
+    volumes:
+      - "${LLM_ARK_CONFIG:-./dev-data/compose/config}:/config"
+      - "${LLM_ARK_ARCHIVE:-./dev-data/compose/archive}:/archive"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
