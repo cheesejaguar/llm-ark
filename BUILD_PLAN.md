@@ -75,9 +75,9 @@ this repository and was exercised; anything unverified says so.
 ## Phase 6: QA and design pass
 - [x] Playwright flows + screenshots (1440/768/390, light/dark, 4 states)
 - [x] axe + keyboard + zoom + reduced motion + 1,000-model fixture
-- [ ] Impeccable critique / audit / polish; Taste checklist; before/after
+- [x] Impeccable critique / audit / polish; Taste checklist; before/after (docs/design-review/)
 
 ## Phase 7: Proof
 - [ ] Docker Compose from clean checkout, tiny model archived — BLOCKED: no container runtime on this Mac; native equivalent passed (scripts/smoke-native.sh)
 - [x] Offline restore into empty appdata with network disabled, full verify (native, sandbox-exec; Docker variant scripted, not run)
-- [ ] README with real screenshot, handoff with acceptance checklist
+- [x] README with real screenshot, handoff with acceptance checklist (docs/HANDOFF.md)
