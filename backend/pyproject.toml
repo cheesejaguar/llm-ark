@@ -1,0 +1,49 @@
+[project]
+name = "llm-ark"
+version = "0.1.0"
+description = "Self-hosted Hugging Face model archive for Unraid, built on model-mirror."
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+dependencies = [
+  "model-mirror-cli",
+  "fastapi>=0.115",
+  "uvicorn>=0.32",
+  "argon2-cffi>=23.1",
+  "pydantic>=2.9",
+  # Pinned to the versions upstream model-mirror 3b97778 locks and tests against.
+  "huggingface-hub==1.20.1",
+  "hf-xet==1.5.1",
+  "httpx==0.28.1",
+  "pyyaml==6.0.3",
+]
+
+[project.scripts]
+llm-ark = "llm_ark.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-timeout>=2.3",
+  "ruff>=0.8",
+  "pip-audit>=2.7",
+  "pip-licenses>=5.0",
+]
+
+[tool.uv.sources]
+model-mirror-cli = { path = "../vendor/model-mirror", editable = false }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["llm_ark"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+timeout = 300
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
