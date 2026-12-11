@@ -251,9 +251,13 @@ class Supervisor:
                 if job is not None:
                     self._run(job)
                     self._wake.set()
-                elif status.can_write and time.time() - last_backup > 24 * 3600:
+                elif time.time() - last_backup > 24 * 3600:
                     last_backup = time.time()
-                    self._backup_catalog()
+                    pruned = self.prune_logs()
+                    if pruned:
+                        log.info("pruned %s job log lines older than %s days", pruned, self.settings.log_retention_days)
+                    if status.can_write:
+                        self._backup_catalog()
             except Exception:  # pragma: no cover - keep the supervisor alive
                 log.exception("supervisor iteration failed")
                 time.sleep(2)

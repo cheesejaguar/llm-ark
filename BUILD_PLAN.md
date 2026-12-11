@@ -33,51 +33,51 @@ this repository and was exercised; anything unverified says so.
 - [x] Confirm one-canonical-revision contract in pinned code (`config.archive_path`)
 
 ## Phase 1: Product and design definition
-- [ ] PRODUCT.md (Impeccable init, simulated interview, assumptions labeled)
-- [ ] Two distinct visual concepts for a populated Library (HTML sketches, desktop + phone)
-- [ ] Choose one; mock Library, Add model, Inspector (desktop + phone)
-- [ ] DESIGN.md with tokens, type, color, components, integrity strip spec
+- [x] PRODUCT.md (Impeccable init, simulated interview, assumptions labeled)
+- [x] Two distinct visual concepts for a populated Library (HTML sketches, desktop + phone)
+- [x] Choose one; mock Library, Add model, Inspector (desktop + phone)
+- [x] DESIGN.md with tokens, type, color, components, integrity strip spec
 
 ## Phase 2: Upstream adapter spike
-- [ ] Vendor upstream with history, UPSTREAM.md (pin, license, patch policy)
-- [ ] Spike: resolve + download + verify tiny public model under per-revision root
-- [ ] Spike: kill mid-transfer, resume in staging, verify, atomic publish
-- [ ] Record exact revision of smoke model
+- [x] Vendor upstream with history, UPSTREAM.md (pin, license, patch policy)
+- [x] Spike: resolve + download + verify tiny public model under per-revision root
+- [x] Spike: kill mid-transfer, resume in staging, verify, atomic publish
+- [x] Record exact revision of smoke model
 
 ## Phase 3: Backend
-- [ ] Settings, paths, SQLite migrations, consistent backup (sqlite backup API)
-- [ ] Auth: bootstrap secret, Argon2id, sessions, CSRF + Origin, rate limit
-- [ ] Storage: enrollment marker, identity check, mount/RO/space/identity states
-- [ ] Hub input parsing, resolution preview, error classification, token handling
-- [ ] Jobs: durable queue, per-repo/revision idempotency, supervisor, child runner
-- [ ] Publish/reconcile: staging, atomic rename, restart reconciliation
-- [ ] Verify offline (full rehash), repair (same commit, staged), check upstream
-- [ ] Quarantine remove + undo, explicit purge, catalog rebuild / re-adoption
-- [ ] Export to separately configured export mount (verified copy)
-- [ ] SSE events + polling fallback, redacted logs, log retention
-- [ ] Demo mode seed (separate, explicit)
+- [x] Settings, paths, SQLite migrations, consistent backup (sqlite backup API)
+- [x] Auth: bootstrap secret, Argon2id, sessions, CSRF + Origin, rate limit
+- [x] Storage: enrollment marker, identity check, mount/RO/space/identity states
+- [x] Hub input parsing, resolution preview, error classification, token handling
+- [x] Jobs: durable queue, per-repo/revision idempotency, supervisor, child runner
+- [x] Publish/reconcile: staging, atomic rename, restart reconciliation
+- [x] Verify offline (full rehash), repair (same commit, staged), check upstream
+- [x] Quarantine remove + undo, explicit purge, catalog rebuild / re-adoption
+- [x] Export to separately configured export mount (verified copy)
+- [x] SSE events + polling fallback, redacted logs, log retention
+- [x] Demo mode seed (separate, explicit)
 
 ## Phase 4: Frontend
-- [ ] Tokens, fonts (self-hosted), ark icon, light/dark
-- [ ] Setup flow (admin bootstrap, storage enrollment, optional token)
-- [ ] Library (table desktop, list mobile), search/sort/filter, deep-linked inspector
-- [ ] Add model flow (resolve, confirm, queue)
-- [ ] Jobs view (progress, phase, per-file, logs, cancel/retry)
-- [ ] Model detail: revisions, integrity strip, files, provenance, actions
-- [ ] Settings (storage, token, export, sessions), failure states
+- [x] Tokens, fonts (self-hosted), ark icon, light/dark
+- [x] Setup flow (admin bootstrap, storage enrollment, optional token)
+- [x] Library (table desktop, list mobile), search/sort/filter, deep-linked inspector
+- [x] Add model flow (resolve, confirm, queue)
+- [x] Jobs view (progress, phase, per-file, logs, cancel/retry)
+- [x] Model detail: revisions, integrity strip, files, provenance, actions
+- [x] Settings (storage, token, export, sessions), failure states
 
 ## Phase 5: Tests and packaging
-- [ ] Integration tests (list in README "Testing")
-- [ ] Dockerfile, compose.yaml, .env.example, Unraid XML + icon
-- [ ] CI with SHA-pinned actions, SBOM, scanning, release workflow
-- [ ] SECURITY.md, threat model, docs
+- [x] Integration tests (69, inventory in docs/testing.md)
+- [x] Dockerfile, compose.yaml, .env.example, Unraid XML + icon
+- [x] CI with SHA-pinned actions, SBOM, scanning, release workflow
+- [x] SECURITY.md, threat model, docs
 
 ## Phase 6: QA and design pass
-- [ ] Playwright flows + screenshots (1440/768/390, light/dark, 4 states)
-- [ ] axe + keyboard + zoom + reduced motion + 1,000-model fixture
+- [x] Playwright flows + screenshots (1440/768/390, light/dark, 4 states)
+- [x] axe + keyboard + zoom + reduced motion + 1,000-model fixture
 - [ ] Impeccable critique / audit / polish; Taste checklist; before/after
 
 ## Phase 7: Proof
-- [ ] Docker Compose from clean checkout, tiny model archived
-- [ ] Offline restore into empty appdata with network disabled, full verify
+- [ ] Docker Compose from clean checkout, tiny model archived — BLOCKED: no container runtime on this Mac; native equivalent passed (scripts/smoke-native.sh)
+- [x] Offline restore into empty appdata with network disabled, full verify (native, sandbox-exec; Docker variant scripted, not run)
 - [ ] README with real screenshot, handoff with acceptance checklist

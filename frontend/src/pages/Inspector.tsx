@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, type FileRow, type ModelDetail, type Snapshot } from '../api';
 import { BackIcon, CloseIcon } from '../components/icons';
 import { IntegrityStrip } from '../components/IntegrityStrip';
-import { SafeMarkdown } from '../components/SafeMarkdown';
 import { StatusLabel } from '../components/Status';
 import { CopyButton, Dialog, ErrorNotice, Notice, ProgressBar, useAsync, useTitle, useToast } from '../components/ui';
 import { ago, bytes, dateTime, duration, plural, rate, shortHash } from '../format';
 import { useLive } from '../live';
+
+const SafeMarkdown = lazy(() => import('../components/SafeMarkdown').then((m) => ({ default: m.SafeMarkdown })));
 
 type Tab = 'overview' | 'files' | 'revisions' | 'provenance' | 'card';
 const TABS: { id: Tab; label: string }[] = [
@@ -554,7 +555,9 @@ function CardTab({ repoId, snap }: { repoId: string; snap?: Snapshot }) {
   return (
     <div className="stack-sm">
       <p className="xs muted">From the archived README.md at {shortHash(snap.commit)}. Shown as text: no remote images or embedded content are loaded.</p>
-      <SafeMarkdown text={readme.data} />
+      <Suspense fallback={<p className="muted">Loading…</p>}>
+        <SafeMarkdown text={readme.data} />
+      </Suspense>
     </div>
   );
 }
