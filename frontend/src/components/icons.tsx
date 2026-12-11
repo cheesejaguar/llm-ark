@@ -10,6 +10,9 @@ export const LibraryIcon = (p: P) => (
 export const TransfersIcon = (p: P) => (
   <svg {...base} {...p}><path d="M10 3.5v9M6.5 9 10 12.5 13.5 9" /><path d="M4 15.5h12" /></svg>
 );
+export const DiscoverIcon = (p: P) => (
+  <svg {...base} {...p}><circle cx="10" cy="10" r="6.5" /><path d="m12.8 7.2-1.6 4-4 1.6 1.6-4z" /></svg>
+);
 export const SettingsIcon = (p: P) => (
   <svg {...base} {...p}><path d="M4 6h7M15 6h1M4 14h1M9 14h7" /><circle cx="13" cy="6" r="2" /><circle cx="7" cy="14" r="2" /></svg>
 );

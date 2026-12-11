@@ -19,16 +19,18 @@ interface LiveState {
   libraryTick: number;
   jobsTick: number;
   storageTick: number;
+  discoverTick: number;
   progress: Record<number, LiveProgress>;
   mode: 'live' | 'polling' | 'connecting';
 }
 
-const LiveContext = createContext<LiveState>({ libraryTick: 0, jobsTick: 0, storageTick: 0, progress: {}, mode: 'connecting' });
+const LiveContext = createContext<LiveState>({ libraryTick: 0, jobsTick: 0, storageTick: 0, discoverTick: 0, progress: {}, mode: 'connecting' });
 
 export function LiveProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
   const [libraryTick, setLibraryTick] = useState(0);
   const [jobsTick, setJobsTick] = useState(0);
   const [storageTick, setStorageTick] = useState(0);
+  const [discoverTick, setDiscoverTick] = useState(0);
   const [progress, setProgress] = useState<Record<number, LiveProgress>>({});
   const [mode, setMode] = useState<LiveState['mode']>('connecting');
   const failures = useRef<number[]>([]);
@@ -85,6 +87,7 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
         const data = JSON.parse((ev as MessageEvent).data);
         setProgress((p) => ({ ...p, [data.job_id]: { ...data, at: Date.now() } }));
       });
+      source.addEventListener('discover', () => setDiscoverTick((t) => t + 1));
       source.addEventListener('job', () => bumpSoon());
       source.addEventListener('library', () => bumpSoon());
       source.addEventListener('storage', () => {
@@ -111,8 +114,8 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
   }, [enabled]);
 
   const value = useMemo(
-    () => ({ libraryTick, jobsTick, storageTick, progress, mode }),
-    [libraryTick, jobsTick, storageTick, progress, mode],
+    () => ({ libraryTick, jobsTick, storageTick, discoverTick, progress, mode }),
+    [libraryTick, jobsTick, storageTick, discoverTick, progress, mode],
   );
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }

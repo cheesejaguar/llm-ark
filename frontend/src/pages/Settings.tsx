@@ -23,6 +23,7 @@ interface AppSettings {
   demo: boolean;
   user: string;
   archive_dir: string;
+  discover_enabled: boolean;
 }
 
 export function SettingsPage({ storage, onSignedOut }: { storage: StorageInfo | null; onSignedOut: () => void }) {
@@ -36,6 +37,7 @@ export function SettingsPage({ storage, onSignedOut }: { storage: StorageInfo | 
       <h1>Settings</h1>
       {s ? <StorageSection s={s} /> : null}
       <TokenSection />
+      {settings.data ? <DiscoverSection initial={settings.data.discover_enabled} /> : null}
       <AccountSection user={settings.data?.user} onSignedOut={onSignedOut} />
       <AppearanceSection />
       {settings.data ? <AboutSection a={settings.data} /> : null}
@@ -208,6 +210,33 @@ function TokenSection() {
           <p className="hint">The token is checked with Hugging Face, stored in appdata with owner-only permissions, and never returned to the browser.</p>
         </form>
       ) : null}
+    </section>
+  );
+}
+
+function DiscoverSection({ initial }: { initial: boolean }) {
+  const [on, setOn] = useState(initial);
+  const toast = useToast();
+  return (
+    <section className="settings-section" aria-labelledby="discover-h">
+      <h2 id="discover-h">Discover</h2>
+      <p className="small">
+        When you open Discover, LLM Ark fetches Hugging Face’s public trending and popular lists anonymously (no token, nothing about your archive is sent) and
+        keeps them for six hours. It never polls in the background.
+      </p>
+      <label className="row small">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={async (e) => {
+            const next = e.target.checked;
+            await api('/api/settings/discover', { method: 'PUT', body: { enabled: next } });
+            setOn(next);
+            toast(next ? 'Discover is on' : 'Discover is off; no listing requests will be made');
+          }}
+        />
+        Use Discover
+      </label>
     </section>
   );
 }

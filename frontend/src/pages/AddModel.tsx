@@ -26,6 +26,11 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
   useEffect(() => {
     if (preview || error) resultRef.current?.focus();
   }, [preview, error]);
+  // Arriving from Discover with ?lookup=1: resolve right away (still read-only until you confirm).
+  useEffect(() => {
+    if (params.get('lookup') === '1' && input.trim()) void lookup();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const lookup = async (e?: FormEvent) => {
     e?.preventDefault();

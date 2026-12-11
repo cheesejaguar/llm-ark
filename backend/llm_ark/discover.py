@@ -268,7 +268,7 @@ def annotate(item: dict, ctx: dict) -> dict:
     out = {k: v for k, v in item.items() if k != "tags"}
     out["taxonomy"] = {"lab": t.lab, "lab_name": t.lab_name, "family": t.family, "version": t.version,
                        "release_id": t.release_id, "release_label": t.release_label, "quant_kind": t.quant_kind,
-                       "base_relation": t.base_relation}
+                       "base_relation": t.base_relation, "base_model": t.base_model}
     if item["repo_id"] in ctx["saved"]:
         state = "saved"
     elif item["repo_id"] in ctx["queued"]:
@@ -325,6 +325,9 @@ def rank_for_you(lists: dict[str, list[dict]], ctx: dict, free_bytes: int | None
         if a["followed"]:
             score += 1.2
             reasons.append((1.2, f"From {tax['lab_name']}, a lab you follow"))
+        if tax["base_relation"] in ("finetune", "adapter", "merge") and tax["base_model"] in ctx["releases"]:
+            score += 0.4
+            reasons.append((0.4, f"Fine-tune of {tax['base_model']}, which you keep"))
         kept_versions = ctx["families"].get((tax["lab"], tax["family"]))
         if kept_versions:
             newer = [v for v in kept_versions if _version_tuple(v) and _version_tuple(tax["version"]) > _version_tuple(v)]
@@ -389,5 +392,16 @@ def labs_directory(db: Database) -> list[dict]:
         lab = taxonomy_of(row)["lab"]
         counts[lab] = counts.get(lab, 0) + 1
     followed = set(follows(db))
-    owners = list(dict.fromkeys([*followed, *counts, *[o for o in LABS if o not in {"facebook", "THUDM", "CohereForAI"}]]))
+    seen: list[str] = []  # publishers of originals currently trending or popular (from the cache only)
+    for row in db.query("SELECT payload FROM discover_cache WHERE key LIKE 'trending:%' OR key LIKE 'popular:%'"):
+        try:
+            items = json.loads(row["payload"])
+        except json.JSONDecodeError:
+            continue
+        for item in items:
+            t = classify(item["repo_id"], tags=item.get("tags"))
+            if t.base_relation != "quantized":
+                seen.append(t.lab)
+    curated = [o for o in LABS if o not in {"facebook", "THUDM", "CohereForAI"}]
+    owners = list(dict.fromkeys([*followed, *counts, *curated, *seen]))
     return [{"owner": o, "name": lab_name(o), "followed": o in followed, "in_archive": counts.get(o, 0)} for o in owners]

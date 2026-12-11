@@ -102,6 +102,8 @@ export interface ModelSummary {
   upstream_checked_at: number | null;
   progress: Progress | null;
   last_error: { code: string; message: string; job_id: number } | null;
+  taxonomy: Taxonomy;
+  grouping_overridden: boolean;
 }
 
 export interface StorageSummary {
@@ -171,6 +173,7 @@ export interface Job {
 }
 
 export interface ModelDetail extends ModelSummary {
+  siblings: Sibling[];
   snapshots: Snapshot[];
   jobs: Job[];
   quarantined: { id: number; commit_sha: string; reason: string; bytes: number; created_at: number }[];
@@ -209,4 +212,64 @@ export interface Preview {
   target_path: string;
   payload_path: string;
   complete_repo: boolean;
+}
+
+// ---------- taxonomy and discover ----------
+export interface Taxonomy {
+  lab: string;
+  lab_name: string;
+  family: string;
+  version: string;
+  release_id: string;
+  release_label: string;
+  quant_kind: string;
+  quant_levels: string[];
+  base_relation: string | null;
+  source: 'manual' | 'hub' | 'card' | 'name';
+}
+
+export interface Sibling {
+  repo_id: string;
+  quant_kind: string;
+  quant_levels: string[];
+  revisions: number;
+  bytes: number;
+}
+
+export interface DiscoverItem {
+  repo_id: string;
+  author: string;
+  created_at: number | null;
+  downloads: number;
+  likes: number;
+  trending: number;
+  pipeline: string | null;
+  gated: boolean;
+  params: number | null;
+  license: string | null;
+  taxonomy: Pick<Taxonomy, 'lab' | 'lab_name' | 'family' | 'version' | 'release_id' | 'release_label' | 'quant_kind' | 'base_relation'>;
+  archive_state: 'saved' | 'queued' | 'release_saved' | 'new';
+  release_saved_as: string[];
+  size_estimate: number | null;
+  followed: boolean;
+  reasons: string[];
+  score?: number;
+}
+
+export interface DiscoverResponse {
+  channel: string;
+  items: DiscoverItem[];
+  enabled: boolean;
+  fetched_at: number | null;
+  stale: boolean;
+  refreshing: boolean;
+  error: { code: string; message: string; at: number } | null;
+  demo?: boolean;
+}
+
+export interface Lab {
+  owner: string;
+  name: string;
+  followed: boolean;
+  in_archive: number;
 }

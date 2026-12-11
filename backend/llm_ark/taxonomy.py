@@ -102,6 +102,7 @@ class Taxon:
     quant_levels: list[str] = field(default_factory=list)  # e.g. ["Q4_K_M", "Q8_0"] or ["BF16"]
     base_relation: str | None = None  # quantized | finetune | adapter | merge | None
     source: str = "name"  # manual | hub | card | name
+    base_model: str | None = None
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -269,7 +270,7 @@ def classify(
     kind, levels = quant_of(repo_id, tags, files, torch_dtype)
     taxon = Taxon(lab=lab, lab_name=lab_name(lab), family=family, version=version, release_id=release_id,
                   release_label=label, quant_kind=kind, quant_levels=levels, base_relation=relation if base else None,
-                  source=source)
+                  source=source, base_model=base)
     if override:
         for key in ("lab", "family", "version", "release_id", "release_label"):
             if override.get(key):

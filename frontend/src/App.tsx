@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { api, setAuthLostHandler, setCsrf, type LibraryResponse } from './api';
-import { ArkMark, LibraryIcon, SettingsIcon, TransfersIcon } from './components/icons';
+import { ArkMark, DiscoverIcon, LibraryIcon, SettingsIcon, TransfersIcon } from './components/icons';
+import { Discover } from './pages/Discover';
 import { useAsync } from './components/ui';
 import { bytes } from './format';
 import { LiveProvider, useLive } from './live';
@@ -106,6 +107,9 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
             <LibraryIcon /> <span className="label">Library</span>
             {library.data ? <span className="count">{library.data.totals.models}</span> : null}
           </NavLink>
+          <NavLink to="/discover">
+            <DiscoverIcon /> <span className="label">Discover</span>
+          </NavLink>
           <NavLink to="/transfers">
             <TransfersIcon /> <span className="label">Transfers</span>
             {activeTransfers ? <span className="count">{activeTransfers} active</span> : null}
@@ -163,6 +167,7 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
                 <Route path=":owner/:name" element={<Inspector />} />
               </Route>
               <Route path="/add" element={<AddModel storage={s} />} />
+              <Route path="/discover" element={<Discover />} />
               <Route path="/transfers" element={<Transfers />} />
               <Route path="/transfers/:id" element={<TransferDetail />} />
               <Route path="/settings" element={<SettingsPage storage={s} onSignedOut={onSignedOut} />} />
@@ -174,6 +179,10 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
           <NavLink to="/library">
             <LibraryIcon />
             Library
+          </NavLink>
+          <NavLink to="/discover">
+            <DiscoverIcon />
+            Discover
           </NavLink>
           <NavLink to="/transfers">
             <TransfersIcon />

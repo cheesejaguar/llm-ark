@@ -89,15 +89,15 @@ test('monitor a transfer with real bytes, phase and per-file progress', async ({
 
 test('filter and sort the library; the inspector keeps the filter', async ({ page }) => {
   await signIn(page, APP, 'app');
-  await page.goto(APP + '/library');
+  await page.goto(APP + '/library?view=list');
   await page.getByLabel('Search models').fill('slow');
   await expect(page.getByRole('row')).toHaveCount(2); // header + one model
-  await expect(page).toHaveURL(/q=slow/);
+  await expect(page).toHaveURL(/view=list&q=slow|q=slow/);
   await page.getByRole('link', { name: 'slow-llm' }).click();
   await expect(page.getByRole('heading', { name: 'slow-llm', level: 2 })).toBeFocused();
-  await expect(page).toHaveURL(/\/library\/acme\/slow-llm\?q=slow/);
+  await expect(page).toHaveURL(/\/library\/acme\/slow-llm\?.*q=slow/);
   await page.getByRole('button', { name: 'Close details' }).click();
-  await expect(page).toHaveURL(/\/library\?q=slow/);
+  await expect(page).toHaveURL(/\/library\?.*q=slow/);
   await expect(page.getByRole('link', { name: 'slow-llm' })).toBeFocused();
   await page.getByLabel('Search models').fill('');
   await page.getByLabel('Status').selectOption('attention');
@@ -144,6 +144,20 @@ test('recover from a failed download with Retry download', async ({ page, reques
   await request.post(HUB + '/__admin/heal');
   await page.getByRole('button', { name: 'Retry download' }).click();
   await expect(page.getByText('Saved and verified.')).toBeVisible({ timeout: 60_000 });
+});
+
+test('Discover lists Hugging Face models and knows what you already keep', async ({ page }) => {
+  await signIn(page, APP, 'app');
+  await page.goto(APP + '/discover?channel=popular');
+  await expect(page.getByRole('heading', { name: 'Most downloaded', level: 1 })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: /Listing from Hugging Face/ })).toBeVisible({ timeout: 20_000 });
+  const row = page.getByRole('listitem').filter({ hasText: 'toy-llm' });
+  await expect(row.getByRole('link', { name: 'In your archive' })).toBeVisible();
+  const gated = page.getByRole('listitem').filter({ hasText: 'gated-llm' });
+  await expect(gated).toContainText('gated');
+  await gated.getByRole('link', { name: /Add… meta\/gated-llm/ }).click();
+  await expect(page).toHaveURL(/\/add\?repo=meta%2Fgated-llm/);
+  await expect(page.getByRole('alert')).toContainText('This model is gated');
 });
 
 test('archive share offline: the UI stays usable and says nothing was written', async ({ page }) => {

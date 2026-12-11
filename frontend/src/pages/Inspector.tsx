@@ -7,6 +7,7 @@ import { StatusLabel } from '../components/Status';
 import { CopyButton, Dialog, ErrorNotice, Notice, ProgressBar, useAsync, useTitle, useToast } from '../components/ui';
 import { ago, bytes, dateTime, duration, plural, rate, shortHash } from '../format';
 import { useLive } from '../live';
+import { buildLabel } from './LibraryGroups';
 
 const SafeMarkdown = lazy(() => import('../components/SafeMarkdown').then((m) => ({ default: m.SafeMarkdown })));
 
@@ -82,6 +83,12 @@ export function Inspector() {
             <h2 id="inspector-title" ref={heading} tabIndex={-1}>
               {name}
             </h2>
+            {d ? (
+              <p className="lineage">
+                {d.taxonomy.lab_name} <span aria-hidden="true">›</span> {[d.taxonomy.family, d.taxonomy.version].filter(Boolean).join(' ')}{' '}
+                <span aria-hidden="true">›</span> {d.taxonomy.release_label} <span className="muted">· {buildLabel(d)}</span>
+              </p>
+            ) : null}
           </div>
           <button className="btn quiet close" onClick={close} aria-label="Close details">
             <CloseIcon />
@@ -302,6 +309,22 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
             <PathText value={snap.payload_path} /> <CopyButton value={snap.payload_path} label="Copy path" />
           </dd>
         </dl>
+      ) : null}
+      {d.siblings.length ? (
+        <section className="stack-sm" aria-label="Other builds of this release">
+          <h3>Other builds of {d.taxonomy.release_id} in your archive</h3>
+          <ul className="siblings">
+            {d.siblings.map((s) => (
+              <li key={s.repo_id}>
+                <Link to={`/library/${s.repo_id}`}>{s.repo_id}</Link>
+                <span className="muted">
+                  {' '}
+                  · {s.quant_kind === 'original' ? 'original weights' : [s.quant_kind, ...s.quant_levels.filter((l) => l !== s.quant_kind).slice(0, 3)].join(' ')} · {bytes(s.bytes)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
       {d.snapshots.length > 1 ? (
         <p className="small muted">
@@ -554,6 +577,7 @@ function ProvenanceTab({ d, snap }: { d: ModelDetail; snap?: Snapshot }) {
           <PathText value={`${snap.path}/llm-ark.json`} />
         </dd>
       </dl>
+      <GroupingEditor d={d} />
       <p className="small muted">A checksum match proves the files are exactly what was published at this commit. It does not prove the model works, is safe, or runs in your software.</p>
       <section className="stack-sm">
         <h3>Use or copy it elsewhere</h3>
@@ -568,6 +592,90 @@ function ProvenanceTab({ d, snap }: { d: ModelDetail; snap?: Snapshot }) {
         </p>
       </section>
     </div>
+  );
+}
+
+const SOURCE_TEXT: Record<string, string> = {
+  hub: 'from the base model the publisher declared on Hugging Face',
+  card: 'from the base model declared in the archived model card',
+  name: 'from the repository name',
+  manual: 'set by you',
+};
+
+function GroupingEditor({ d }: { d: ModelDetail }) {
+  const t = d.taxonomy;
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState({ lab: t.lab, family: t.family, version: t.version, release_label: t.release_label });
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const save = async (reset = false) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/models/${d.repo_id}/grouping`, reset ? { method: 'DELETE' } : { method: 'PUT', body: form });
+      toast(reset ? 'Grouping set back to automatic' : 'Grouping saved');
+      setOpen(false);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="stack-sm" aria-labelledby="grouping-h">
+      <h3 id="grouping-h">Grouping in the library</h3>
+      <p className="small">
+        {t.lab_name} › {[t.family, t.version].filter(Boolean).join(' ')} › {t.release_label}, grouped {SOURCE_TEXT[t.source] ?? 'automatically'}.
+        {t.base_relation === 'quantized' ? ` Filed as a ${t.quant_kind} build of ${t.release_id}.` : ''}
+        {t.base_relation === 'finetune' ? ` A fine-tune of a model in this family; kept as its own release.` : ''}
+      </p>
+      {open ? (
+        <form
+          className="stack-sm"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save();
+          }}
+        >
+          {(
+            [
+              ['lab', 'Lab (Hugging Face account)'],
+              ['family', 'Family'],
+              ['version', 'Version'],
+              ['release_label', 'Release'],
+            ] as const
+          ).map(([key, label]) => (
+            <div key={key}>
+              <label className="field-label" htmlFor={`g-${key}`}>
+                {label}
+              </label>
+              <input id={`g-${key}`} type="text" value={form[key]} maxLength={96} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+            </div>
+          ))}
+          <ErrorNotice error={error} />
+          <div className="row">
+            <button className="btn primary" type="submit" disabled={busy}>
+              Save grouping
+            </button>
+            <button className="btn" type="button" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="row">
+          <button className="btn small" onClick={() => setOpen(true)}>
+            Change grouping…
+          </button>
+          {t.source === 'manual' ? (
+            <button className="btn small quiet" onClick={() => save(true)} disabled={busy}>
+              Use automatic grouping
+            </button>
+          ) : null}
+        </div>
+      )}
+    </section>
   );
 }
 

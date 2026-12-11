@@ -5,6 +5,7 @@ import { PlusIcon, SearchIcon, SortIcon } from '../components/icons';
 import { StatusLabel } from '../components/Status';
 import { Dialog, ErrorNotice, useTitle, useToast } from '../components/ui';
 import { ago, bytes, duration, plural } from '../format';
+import { GroupedTable } from './LibraryGroups';
 import { useLive } from '../live';
 
 type SortKey = 'name' | 'size' | 'verified' | 'added' | 'revisions' | 'status';
@@ -38,6 +39,7 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
   const deferredQ = useDeferredValue(q);
   const status = params.get('status') ?? 'all';
   const tag = params.get('tag') ?? '';
+  const view = params.get('view') === 'list' ? 'list' : 'labs';
   const sort = (params.get('sort') as SortKey) ?? 'name';
   const dir = (params.get('dir') as 'asc' | 'desc') ?? (sort === 'name' ? 'asc' : 'desc');
 
@@ -47,6 +49,7 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
     else next.set(key, value);
     setParams(next, { replace: true });
   };
+  const clearFilters = () => setParams(view === 'list' ? new URLSearchParams({ view: 'list' }) : new URLSearchParams(), { replace: true });
   const setSort = (key: SortKey) => {
     const next = new URLSearchParams(params);
     const nextDir = sort === key ? (dir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';
@@ -62,7 +65,11 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
     });
     const needle = deferredQ.trim().toLowerCase();
     const filter = STATUS_FILTERS.find((f) => f.value === status) ?? STATUS_FILTERS[0];
-    const filtered = list.filter((m) => (!needle || m.repo_id.toLowerCase().includes(needle) || (m.license ?? '').toLowerCase().includes(needle)) && filter.test(m) && (!tag || m.tags.includes(tag)));
+    const haystack = (m: ModelSummary) =>
+      [m.repo_id, m.license ?? '', m.taxonomy.lab_name, m.taxonomy.family, m.taxonomy.version, m.taxonomy.quant_kind, ...m.taxonomy.quant_levels]
+        .join(' ')
+        .toLowerCase();
+    const filtered = list.filter((m) => (!needle || haystack(m).includes(needle)) && filter.test(m) && (!tag || m.tags.includes(tag)));
     const mul = dir === 'asc' ? 1 : -1;
     const key = (m: ModelSummary): number | string => {
       switch (sort) {
@@ -208,6 +215,8 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
               </option>
             ))}
           </select>
+          {view === 'list' ? (
+          <>
           <label className="visually-hidden sort-select" htmlFor="lib-sort">
             Sort by
           </label>
@@ -226,6 +235,16 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
             <option value="added:desc">Added, newest first</option>
             <option value="status:asc">Status, trouble first</option>
           </select>
+          </>
+          ) : null}
+          <div className="segmented" role="group" aria-label="Arrange">
+            <button type="button" aria-pressed={view === 'labs'} onClick={() => setParam('view', null)}>
+              By lab
+            </button>
+            <button type="button" aria-pressed={view === 'list'} onClick={() => setParam('view', 'list')}>
+              List
+            </button>
+          </div>
           <Link className="btn primary add" to="/add">
             <PlusIcon /> Add model
           </Link>
@@ -237,7 +256,7 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
               {filtering ? `Showing ${models.length} of ${data.models.length}.` : `${plural(data.models.length, 'model')}.`}
             </span>
             {filtering ? (
-              <button className="linkish" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+              <button className="linkish" onClick={() => clearFilters()}>
                 Clear filters
               </button>
             ) : null}
@@ -292,11 +311,13 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
               <h2>No models match</h2>
               <p className="muted">Nothing in the library matches these filters.</p>
               <div>
-                <button className="btn" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+                <button className="btn" onClick={() => clearFilters()}>
                   Clear filters
                 </button>
               </div>
             </div>
+          ) : view === 'labs' ? (
+            <GroupedTable models={models} selected={selected} search={search} offline={offline} onOpen={open} ageText={ageText} stale={stale} />
           ) : (
             <table className="models">
               <caption className="visually-hidden">Saved models. Select a model to open its details.</caption>
