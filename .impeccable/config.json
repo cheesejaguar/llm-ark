@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "design/concepts/chosen-add-inspector.html"
+        ],
+        "createdAt": "2026-12-11T20:08:20.042Z",
+        "reason": "Owner's brief pins 'warm mineral paper and ink' as the palette; this file is the archived concept mock, not shipped UI"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "design/concepts/chosen-add-inspector.html"
+        ],
+        "createdAt": "2026-12-11T20:08:20.052Z",
+        "reason": "Archived concept sketch kept as design-decision evidence; not shipped. Shipped components are covered by axe and the hook on frontend/src"
+      },
+      {
+        "rule": "undersized-ui-text",
+        "value": "*",
+        "files": [
+          "design/concepts/chosen-add-inspector.html"
+        ],
+        "createdAt": "2026-12-11T20:08:20.062Z",
+        "reason": "Archived concept sketch (10.5px scale labels); the shipped strip scale uses the 12px --t-xs token"
+      }
+    ]
+  }
+}
