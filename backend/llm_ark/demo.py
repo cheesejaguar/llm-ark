@@ -33,7 +33,12 @@ MODELS = [
     ("ibm-granite", "granite-3.3-8b-instruct", [(2, 16_300_000_000)], "unverified", {"license": "apache-2.0", "tags": ["chat"]}),
     ("nomic-ai", "nomic-embed-text-v1.5", [(60, 547_000_000)], "intact", {"verified": 6, "license": "apache-2.0", "tags": ["embedding"]}),
     ("HuggingFaceTB", "SmolLM3-3B", [(50, 6_150_000_000), (8, 6_160_000_000)], "intact", {"verified": 4, "license": "apache-2.0", "tags": ["small"]}),
+    ("Qwen", "Qwen3-32B-AWQ", [(28, 19_300_000_000)], "intact", {"verified": 3, "license": "apache-2.0", "tags": ["awq"], "hub_tags": ["awq", "base_model:quantized:Qwen/Qwen3-32B"]}),
+    ("unsloth", "Llama-3.3-70B-Instruct-GGUF", [(18, 151_000_000_000)], "intact", {"verified": 11, "license": "llama3.3", "tags": ["gguf"], "hub_tags": ["gguf", "base_model:quantized:meta-llama/Llama-3.3-70B-Instruct"], "quants": ["Q4_K_M", "Q5_K_M", "Q8_0"]}),
+    ("meta-llama", "Llama-3.1-8B-Instruct", [(300, 16_100_000_000)], "intact", {"verified": 30, "license": "llama3.1", "gated": True, "tags": ["chat"]}),
 ]
+
+DEMO_DISCOVER_LABS = {"northwind": "Northwind Labs", "tidal-labs": "Tidal Labs", "kestrel": "Kestrel AI"}
 
 DEMO_FILES_DEEPSEEK = [
     ("model-00001-of-00004.safetensors", 8_700_000_000, "verified"),
@@ -57,7 +62,18 @@ def _commit(seed: str) -> str:
     return hashlib.sha1(seed.encode(), usedforsecurity=False).hexdigest()
 
 
-def _files_for(total: int, seed: str, status_override: dict | None = None) -> list[dict]:
+def _files_for(total: int, seed: str, status_override: list | None = None) -> list[dict]:
+    if seed.endswith("-GGUF"):
+        quants = status_override or ["Q4_K_M", "Q8_0"]
+        stem = seed.split("/")[-1][: -len("-GGUF")]
+        share = total // max(len(quants), 1)
+        files = [{"path": f"{stem}-{q}.gguf", "size": share} for q in quants]
+        files += [{"path": "README.md", "size": 9_000}, {"path": ".gitattributes", "size": 1_600}]
+        for f in files:
+            f.update(status="verified", sha256=hashlib.sha256((seed + f["path"]).encode()).hexdigest(),
+                     hub_hash=hashlib.sha256((seed + f["path"]).encode()).hexdigest(), hub_hash_kind="lfs-sha256",
+                     reason=None)
+        return files
     if seed.startswith("deepseek-ai/"):
         return [{"path": p, "size": s, "status": st, "sha256": hashlib.sha256(p.encode()).hexdigest(),
                  "hub_hash": hashlib.sha256((p + "hub").encode()).hexdigest(), "hub_hash_kind": "lfs-sha256",
@@ -112,7 +128,7 @@ def seed_demo(db: Database) -> None:
             model_id = cur.lastrowid
             for index, (days, size) in enumerate(revisions):
                 commit = _commit(f"{repo_id}:{index}")
-                files = _files_for(size, repo_id)
+                files = _files_for(size, repo_id, extra_info.get("quants"))
                 size = sum(f["size"] for f in files)
                 verified_days = extra_info.get("verified")
                 verify_origin = "local"
@@ -177,6 +193,66 @@ def seed_demo(db: Database) -> None:
                          "free space, then choose Retry download.", now - DAY, now - DAY, now - DAY + 5400, now - DAY + 5400),
                     )
         conn.execute("INSERT INTO settings(key, value) VALUES ('demo_seeded', 'true')")
+    _seed_taxonomy(db, entries)
+    _seed_discover(db, now)
+
+
+def _seed_taxonomy(db: Database, entries) -> None:
+    from .taxonomy import classify
+
+    for owner, name, _revisions, _status, extra_info in entries:
+        repo_id = f"{owner}/{name}"
+        files = [{"path": f["path"], "size": f["size"]} for f in _files_for(10_000_000_000, repo_id, extra_info.get("quants"))]
+        dtype = None if extra_info.get("hub_tags") else "bfloat16"
+        taxon = classify(repo_id, tags=extra_info.get("hub_tags"), files=files, torch_dtype=dtype).to_json()
+        db.execute("UPDATE models SET taxonomy = ? WHERE repo_id = ?", (json.dumps(taxon), repo_id))
+
+
+def _item(repo_id, days, downloads, likes, trending, params, *, pipeline="text-generation", tags=(), gated=False):
+    now = time.time()
+    return {"repo_id": repo_id, "author": repo_id.split("/")[0], "created_at": now - days * DAY,
+            "last_modified": now - days * DAY / 2, "downloads": downloads, "likes": likes, "trending": trending,
+            "pipeline": pipeline, "library": "transformers", "gated": gated, "params": params, "license": "apache-2.0",
+            "tags": list(tags)}
+
+
+def _seed_discover(db: Database, now: float) -> None:
+    """Synthetic Discover lists (fictional labs), shown under the Demo data banner."""
+    trending = [
+        _item("northwind/Tern-2-32B-Instruct", 4, 1_400_000, 2100, 310.0, 32_500_000_000),
+        _item("tidal-labs/Ebb-4-8B", 9, 860_000, 1300, 240.0, 8_000_000_000),
+        _item("kestrel/Kestrel-V2-70B", 2, 210_000, 900, 220.0, 70_600_000_000, gated=True),
+        _item("northwind/Tern-2-32B-Instruct-GGUF", 3, 520_000, 400, 180.0, None,
+              tags=["gguf", "base_model:quantized:northwind/Tern-2-32B-Instruct"]),
+        _item("tidal-labs/Ebb-4-VL-12B", 6, 150_000, 640, 160.0, 12_200_000_000, pipeline="image-text-to-text"),
+        _item("basalt/Basalt-Coder-3-14B", 20, 330_000, 520, 120.0, 14_700_000_000),
+        _item("fjord-ml/Qwen3-32B-Abliterated", 12, 90_000, 300, 95.0, 32_800_000_000,
+              tags=["base_model:finetune:Qwen/Qwen3-32B"]),
+        _item("kestrel/Kestrel-V2-405B", 2, 40_000, 610, 90.0, 405_000_000_000, gated=True),
+        _item("copperhead/Viper-1-3B", 30, 1_100_000, 880, 70.0, 3_100_000_000),
+    ]
+    popular = sorted(trending, key=lambda i: i["downloads"], reverse=True) + [
+        _item("basalt/Basalt-2-7B-Instruct", 200, 4_800_000, 3100, 20.0, 7_200_000_000)]
+    quant = [
+        _item("fjord-ml/Qwen3-32B-GGUF", 5, 120_000, 210, 40.0, None, tags=["gguf", "base_model:quantized:Qwen/Qwen3-32B"]),
+        _item("mosaic-quants/Qwen3-32B-EXL2", 11, 8_000, 40, 6.0, None, tags=["exl2", "base_model:quantized:Qwen/Qwen3-32B"]),
+        _item("fjord-ml/Llama-3.1-8B-Instruct-MLX", 25, 30_000, 80, 3.0, None,
+              tags=["mlx", "base_model:quantized:meta-llama/Llama-3.1-8B-Instruct"]),
+    ]
+    lists = {"trending:text-generation": [i for i in trending if i["pipeline"] == "text-generation"],
+             "trending:image-text-to-text": [i for i in trending if i["pipeline"] != "text-generation"],
+             "popular:text-generation": [i for i in popular if i["pipeline"] == "text-generation"],
+             "popular:image-text-to-text": [i for i in popular if i["pipeline"] != "text-generation"],
+             "quant:Qwen/Qwen3-32B": quant[:2], "quant:meta-llama/Llama-3.1-8B-Instruct": quant[2:]}
+    for owner in ("northwind", "tidal-labs", "kestrel"):
+        items = [i for i in trending + popular if i["author"] == owner]
+        lists[f"lab-new:{owner}"] = items
+        lists[f"lab-top:{owner}"] = items
+    for key, items in lists.items():
+        db.execute("INSERT OR REPLACE INTO discover_cache(key, fetched_at, payload) VALUES (?, ?, ?)",
+                   (key, now - 2 * 3600, json.dumps(items)))
+    for owner in ("northwind", "Qwen"):
+        db.execute("INSERT OR IGNORE INTO lab_follows(owner, followed_at) VALUES (?, ?)", (owner, now))
 
 
 def demo_storage() -> ArchiveStatus:

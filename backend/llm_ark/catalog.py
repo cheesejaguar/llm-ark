@@ -201,6 +201,8 @@ def model_summary(m, snapshots, active, last_archive) -> dict:
         "last_error": ({"code": last_archive["error_code"], "message": last_archive["error_message"],
                         "job_id": last_archive["id"]}
                        if last_archive and last_archive["state"] == "failed" and not complete else None),
+        "taxonomy": taxonomy_of(m),
+        "grouping_overridden": bool(m["taxonomy_override"]),
     }
 
 
@@ -230,8 +232,18 @@ def model_detail(db: Database, repo_id: str) -> dict | None:
         "SELECT * FROM quarantine WHERE repo_id = ? AND restored_at IS NULL AND purged_at IS NULL ORDER BY id DESC",
         (repo_id,),
     )
+    release = summary["taxonomy"]["release_id"]
+    siblings = []
+    for other in db.query("SELECT * FROM models WHERE repo_id != ?", (repo_id,)):
+        t = taxonomy_of(other)
+        if t["release_id"] == release:
+            agg = db.one("SELECT COUNT(*) n, COALESCE(SUM(bytes), 0) b FROM snapshots WHERE model_id = ? AND state = 'complete'",
+                         (other["id"],))
+            siblings.append({"repo_id": other["repo_id"], "quant_kind": t["quant_kind"], "quant_levels": t["quant_levels"],
+                             "revisions": agg["n"], "bytes": agg["b"]})
     return {
         **summary,
+        "siblings": siblings,
         "snapshots": list(reversed(snapshots)),
         "jobs": [_job_row(j) for j in reversed(jobs[-20:])],
         "quarantined": [dict(q) for q in quarantined],
@@ -387,3 +399,127 @@ def reconcile(db: Database, archive: Path, broker=None) -> dict:
             if entry.is_dir() and entry.name not in referenced:
                 report["orphan_staging"].append(entry.name)
     return report
+
+
+# Taxonomy ------------------------------------------------------------------------------------------------
+
+OVERRIDES_FILE = "grouping-overrides.json"
+
+
+def _override(db: Database, repo_id: str) -> dict | None:
+    row = db.one("SELECT taxonomy_override FROM models WHERE repo_id = ?", (repo_id,))
+    if row and row["taxonomy_override"]:
+        try:
+            return json.loads(row["taxonomy_override"])
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def store_taxonomy(db: Database, repo_id: str, *, tags=None, card=None, files=None, torch_dtype=None) -> dict:
+    from .taxonomy import classify
+
+    taxon = classify(repo_id, tags=tags, card=card, files=files, torch_dtype=torch_dtype,
+                     override=_override(db, repo_id)).to_json()
+    db.execute("UPDATE models SET taxonomy = ? WHERE repo_id = ?", (json.dumps(taxon), repo_id))
+    return taxon
+
+
+def taxonomy_from_plan(db: Database, repo_id: str, plan: dict) -> dict:
+    card_base = plan.get("card_base_model")
+    card = {"base_model": card_base} if card_base else None
+    return store_taxonomy(db, repo_id, tags=plan.get("tags"), card=card, files=plan.get("files") or [])
+
+
+def taxonomy_from_disk(db: Database, archive: Path, repo_id: str, plan_tags: list[str] | None = None) -> dict | None:
+    """Classify from the newest saved snapshot's README front matter, config.json and file list."""
+    from .taxonomy import offline_inputs
+
+    row = db.one(
+        "SELECT s.rel_path FROM snapshots s JOIN models m ON m.id = s.model_id WHERE m.repo_id = ? "
+        "AND s.state = 'complete' ORDER BY s.published_at DESC, s.id DESC LIMIT 1",
+        (repo_id,),
+    )
+    if row is None:
+        return None
+    try:
+        snapshot_dir = safe_child(archive, row["rel_path"])
+        manifest = read_manifest(snapshot_dir)
+        payload = safe_child(snapshot_dir, manifest.payload_dir)
+    except (LayoutError, OSError):
+        return None
+    files = [{"path": f.path, "size": f.size} for f in manifest.files]
+    inputs = offline_inputs(payload, files)
+    tags = list(dict.fromkeys([*(plan_tags or []), *inputs["tags"]]))
+    return store_taxonomy(db, repo_id, tags=tags, card=inputs["card"], files=files, torch_dtype=inputs["torch_dtype"])
+
+
+def backfill_taxonomy(db: Database, archive: Path | None, *, force: bool = False) -> int:
+    count = 0
+    query = "SELECT repo_id FROM models" + ("" if force else " WHERE taxonomy IS NULL")  # noqa: S608 - constant
+    for row in db.query(query):
+        taxon = taxonomy_from_disk(db, archive, row["repo_id"]) if archive is not None else None
+        if taxon is None:
+            job = db.one("SELECT plan FROM jobs WHERE repo_id = ? AND kind = 'archive' ORDER BY id DESC LIMIT 1",
+                         (row["repo_id"],))
+            plan = json.loads(job["plan"]) if job and job["plan"] else {}
+            taxonomy_from_plan(db, row["repo_id"], plan)
+        count += 1
+    return count
+
+
+def set_override(db: Database, archive: Path | None, repo_id: str, override: dict | None, *, writable: bool) -> dict:
+    db.execute("UPDATE models SET taxonomy_override = ? WHERE repo_id = ?",
+               (json.dumps(override) if override else None, repo_id))
+    taxon = (taxonomy_from_disk(db, archive, repo_id) if archive is not None else None)
+    if taxon is None:
+        current = db.one("SELECT taxonomy FROM models WHERE repo_id = ?", (repo_id,))
+        base = json.loads(current["taxonomy"]) if current and current["taxonomy"] else {}
+        from .taxonomy import classify
+
+        taxon = classify(repo_id, tags=[f"base_model:{base['release_id']}"] if base.get("release_id") not in (None, repo_id)
+                         else None, override=override).to_json()
+        db.execute("UPDATE models SET taxonomy = ? WHERE repo_id = ?", (json.dumps(taxon), repo_id))
+    if archive is not None and writable:
+        _mirror_overrides(db, archive)
+    return taxon
+
+
+def _mirror_overrides(db: Database, archive: Path) -> None:
+    """Keep manual grouping on the archive share too, so it survives lost appdata."""
+    from .layout import control_dir, write_json_atomic
+
+    data = {r["repo_id"]: json.loads(r["taxonomy_override"]) for r in db.query(
+        "SELECT repo_id, taxonomy_override FROM models WHERE taxonomy_override IS NOT NULL")}
+    try:
+        write_json_atomic(control_dir(archive) / OVERRIDES_FILE, {"schema": "llm-ark-grouping", "version": 1,
+                                                                  "overrides": data})
+    except OSError as exc:
+        log.warning("could not mirror grouping overrides to the archive: %s", exc)
+
+
+def restore_overrides(db: Database, archive: Path) -> int:
+    from .layout import control_dir
+
+    path = control_dir(archive) / OVERRIDES_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")).get("overrides", {})
+    except (OSError, ValueError, AttributeError):
+        return 0
+    count = 0
+    for repo_id, override in data.items():
+        if isinstance(override, dict) and db.one("SELECT 1 FROM models WHERE repo_id = ?", (repo_id,)):
+            db.execute("UPDATE models SET taxonomy_override = ? WHERE repo_id = ?", (json.dumps(override), repo_id))
+            count += 1
+    return count
+
+
+def taxonomy_of(row) -> dict:
+    if row["taxonomy"]:
+        try:
+            return json.loads(row["taxonomy"])
+        except json.JSONDecodeError:
+            pass
+    from .taxonomy import classify
+
+    return classify(row["repo_id"]).to_json()

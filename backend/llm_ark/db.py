@@ -155,6 +155,24 @@ MIGRATIONS: list[str] = [
         purged_at REAL
     );
     """,
+    # 2: taxonomy (lab → family → version → release → quantizations) and Discover
+    """
+    ALTER TABLE models ADD COLUMN taxonomy TEXT;
+    ALTER TABLE models ADD COLUMN taxonomy_override TEXT;
+    CREATE TABLE lab_follows (
+        owner TEXT PRIMARY KEY,
+        followed_at REAL NOT NULL
+    );
+    CREATE TABLE discover_cache (
+        key TEXT PRIMARY KEY,
+        fetched_at REAL NOT NULL,
+        payload TEXT NOT NULL
+    );
+    CREATE TABLE discover_dismissed (
+        repo_id TEXT PRIMARY KEY,
+        at REAL NOT NULL
+    );
+    """,
 ]
 
 

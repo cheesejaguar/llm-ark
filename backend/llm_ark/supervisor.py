@@ -107,11 +107,21 @@ class Supervisor:
                 self.last_reconcile = catalog.reconcile(self.db, self.settings.archive_dir)
             except OSError as exc:
                 log.warning("reconcile skipped: %s", exc)
+            threading.Thread(target=self._backfill_taxonomy, name="llm-ark-taxonomy", daemon=True).start()
         else:
             # Even without storage, a job left 'running' by a crash must not look active forever.
             self._requeue_running()
         self._thread = threading.Thread(target=self._loop, name="llm-ark-supervisor", daemon=True)
         self._thread.start()
+
+    def _backfill_taxonomy(self) -> None:
+        try:
+            n = catalog.backfill_taxonomy(self.db, self.settings.archive_dir)
+            if n:
+                log.info("grouped %s model(s) by lab, family and version", n)
+                self.broker.publish("library")
+        except Exception:  # pragma: no cover - grouping is advisory
+            log.exception("taxonomy backfill failed")
 
     def stop(self) -> None:
         self._stop.set()
@@ -487,6 +497,8 @@ class Supervisor:
                                               verify_summary=outcome.get("verify"), job_id=job["id"])
             catalog.upsert_model(self.db, job["repo_id"], license=plan.get("license"), gated=plan.get("gated", False),
                                  private=plan.get("private", False), tags=_tags_from_plan(plan))
+            if catalog.taxonomy_from_disk(self.db, archive, job["repo_id"], plan_tags=plan.get("tags")) is None:
+                catalog.taxonomy_from_plan(self.db, job["repo_id"], plan)
             self.db.execute("UPDATE jobs SET snapshot_id = ? WHERE id = ?", (snap_id, job["id"]))
         elif job["kind"] in {"verify", "repair"}:
             summary = outcome["verify"]

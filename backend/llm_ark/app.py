@@ -73,6 +73,9 @@ class State:
         self.db = Database(settings.db_path if not settings.demo else settings.config_dir / "demo.sqlite3")
         self.broker = Broker()
         self.supervisor = Supervisor(settings, self.db, self.broker)
+        from .discover import Discover
+
+        self.discover = Discover(self.db, self.broker, settings.hf_endpoint, demo=settings.demo)
         self.setup_file_code: str | None = None
 
 
@@ -379,6 +382,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state.db.set_setting("archive_id", identity["archive_id"])
         state.db.set_setting("archive_adopted_at", time.time())
         result = catalog.rebuild_from_disk(state.db, settings.archive_dir, local_archive_id=identity["archive_id"])
+        catalog.restore_overrides(state.db, settings.archive_dir)
+        catalog.backfill_taxonomy(state.db, settings.archive_dir, force=True)
         state.supervisor.storage(refresh=True)
         state.broker.publish("library")
         return {"adopted": identity["archive_id"], **result,
@@ -547,6 +552,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                               requested_ref=row["requested_ref"], plan=plan)
             catalog.upsert_model(state.db, row["repo_id"], license=plan.get("license"), gated=plan.get("gated", False),
                                  private=plan.get("private", False))
+            catalog.taxonomy_from_plan(state.db, row["repo_id"], plan)
             state.db.execute("DELETE FROM previews WHERE id = ?", (body.preview_id,))
             response.status_code = 201 if result["created"] else 200
             state.broker.publish("library", repo_id=row["repo_id"])
@@ -813,6 +819,118 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         state.broker.publish("library", repo_id=repo_id)
         return {"state": upstream, "message": message, "commit": commit, "ref": ref, "checked_at": now}
 
+    # ---------------------------------------------------------------- grouping (taxonomy overrides)
+    class GroupingBody(BaseModel):
+        lab: str | None = Field(default=None, max_length=96)
+        family: str | None = Field(default=None, max_length=96)
+        version: str | None = Field(default=None, max_length=48)
+        release_id: str | None = Field(default=None, max_length=200)
+        release_label: str | None = Field(default=None, max_length=96)
+
+    @app.put("/api/models/{owner}/{name}/grouping")
+    def set_grouping(owner: str, name: str, body: GroupingBody, request: Request, session=Depends(current_session)):
+        require_not_demo()
+        repo_id = _repo(owner, name)
+        state = st(request)
+        if state.db.one("SELECT 1 FROM models WHERE repo_id = ?", (repo_id,)) is None:
+            raise ApiError("not_found", "That model is not in the library.", 404)
+        override = {k: v.strip() for k, v in body.model_dump().items() if isinstance(v, str) and v.strip()}
+        if override.get("release_id"):
+            validate_repo_id(override["release_id"])
+        status = state.supervisor.storage()
+        taxon = catalog.set_override(state.db, settings.archive_dir if status.can_read else None, repo_id,
+                                     override or None, writable=status.can_write)
+        state.broker.publish("library", repo_id=repo_id)
+        return {"taxonomy": taxon}
+
+    @app.delete("/api/models/{owner}/{name}/grouping")
+    def clear_grouping(owner: str, name: str, request: Request, session=Depends(current_session)):
+        require_not_demo()
+        repo_id = _repo(owner, name)
+        state = st(request)
+        status = state.supervisor.storage()
+        taxon = catalog.set_override(state.db, settings.archive_dir if status.can_read else None, repo_id, None,
+                                     writable=status.can_write)
+        state.broker.publish("library", repo_id=repo_id)
+        return {"taxonomy": taxon}
+
+    # ---------------------------------------------------------------- discover
+    from . import discover as disc
+
+    def _discover_payload(state: State, channel: str, force: bool = False) -> dict:
+        if not (channel in {"for-you", "trending", "popular", "quantizations"} or
+                (channel.startswith("lab:") and _valid_owner(channel[4:]))):
+            raise ApiError("unknown_channel", "Unknown channel.", 404)
+        gathered = state.discover.gather(channel, force=force)
+        if "lists" not in gathered:
+            return gathered
+        ctx = disc.archive_context(state.db)
+        free = storage_status(state).free_bytes
+        items = disc.channel_items(channel, gathered["lists"], ctx, free)
+        return {"channel": channel, "items": items, "enabled": True, "fetched_at": gathered["fetched_at"],
+                "stale": gathered["stale"], "refreshing": gathered["refreshing"], "error": gathered["error"],
+                "demo": settings.demo}
+
+    def _valid_owner(owner: str) -> bool:
+        try:
+            validate_repo_id(f"{owner}/x")
+            return True
+        except LayoutError:
+            return False
+
+    @app.get("/api/discover")
+    def discover_channel(request: Request, channel: str = "for-you", session=Depends(current_session)):
+        return _discover_payload(st(request), channel)
+
+    class RefreshBody(BaseModel):
+        channel: str = Field(default="for-you", max_length=120)
+
+    @app.post("/api/discover/refresh")
+    def discover_refresh(body: RefreshBody, request: Request, session=Depends(current_session)):
+        state = st(request)
+        authmod.rate_limit(state.db, f"discover:{session.user_id}", limit=12, window=600, lockout=120)
+        return _discover_payload(state, body.channel, force=True)
+
+    @app.get("/api/discover/labs")
+    def discover_labs(request: Request, session=Depends(current_session)):
+        return {"labs": disc.labs_directory(st(request).db)}
+
+    @app.put("/api/labs/{owner}/follow")
+    def follow_lab(owner: str, request: Request, session=Depends(current_session)):
+        if not _valid_owner(owner):
+            raise ApiError("invalid_input", "Not a valid Hugging Face account name.", 400)
+        st(request).db.execute("INSERT OR IGNORE INTO lab_follows(owner, followed_at) VALUES (?, ?)", (owner, time.time()))
+        return {"owner": owner, "followed": True}
+
+    @app.delete("/api/labs/{owner}/follow")
+    def unfollow_lab(owner: str, request: Request, session=Depends(current_session)):
+        st(request).db.execute("DELETE FROM lab_follows WHERE owner = ?", (owner,))
+        return {"owner": owner, "followed": False}
+
+    class DismissBody(BaseModel):
+        repo_id: str = Field(max_length=200)
+
+    @app.post("/api/discover/dismiss")
+    def dismiss(body: DismissBody, request: Request, session=Depends(current_session)):
+        validate_repo_id(body.repo_id)
+        st(request).db.execute("INSERT OR REPLACE INTO discover_dismissed(repo_id, at) VALUES (?, ?)",
+                               (body.repo_id, time.time()))
+        return {"dismissed": body.repo_id}
+
+    @app.delete("/api/discover/dismiss/{owner}/{name}")
+    def undismiss(owner: str, name: str, request: Request, session=Depends(current_session)):
+        repo_id = _repo(owner, name)
+        st(request).db.execute("DELETE FROM discover_dismissed WHERE repo_id = ?", (repo_id,))
+        return {"dismissed": None}
+
+    class DiscoverSettingsBody(BaseModel):
+        enabled: bool
+
+    @app.put("/api/settings/discover")
+    def discover_settings(body: DiscoverSettingsBody, request: Request, session=Depends(current_session)):
+        st(request).db.set_setting("discover_enabled", body.enabled)
+        return {"enabled": body.enabled}
+
     # ---------------------------------------------------------------- quarantine
     class QuarantineBody(BaseModel):
         confirm_commit: str = Field(max_length=64)
@@ -932,6 +1050,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "demo": settings.demo,
             "user": session.username,
             "archive_dir": str(settings.archive_dir),
+            "discover_enabled": bool(st(request).db.get_setting("discover_enabled", True)),
         }
 
     @app.get("/api/diagnostics")

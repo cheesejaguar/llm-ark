@@ -395,8 +395,21 @@ def build_plan(info, repo_id: str, requested: str) -> dict:
         "file_count": len(files),
         "largest_file": max(files, key=lambda f: f["size"]),
         "weights": weight_groups(files),
-        "tags": [t for t in (getattr(info, "tags", None) or []) if isinstance(t, str)][:40],
+        "tags": [t for t in (getattr(info, "tags", None) or []) if isinstance(t, str)][:80],
+        "card_base_model": _card_base(info),
     }
+
+
+def _card_base(info) -> str | list | None:
+    card = getattr(info, "card_data", None) or getattr(info, "cardData", None)
+    if card is None:
+        return None
+    value = card.get("base_model") if hasattr(card, "get") else getattr(card, "base_model", None)
+    if isinstance(value, str):
+        return value[:200]
+    if isinstance(value, list):
+        return [str(v)[:200] for v in value[:4]]
+    return None
 
 
 def plan_digest(files: list[dict]) -> str:

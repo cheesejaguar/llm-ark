@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 
 def git_blob_sha1(data: bytes) -> str:
@@ -33,6 +33,14 @@ class FakeRepo:
     removed: bool = False
     license: str | None = "apache-2.0"
     allowed_tokens: set[str] = field(default_factory=set)
+    downloads: int = 0
+    likes: int = 0
+    trending: float = 0.0
+    created_at: str = "2026-11-01T00:00:00.000Z"
+    pipeline: str = "text-generation"
+    params: int | None = None
+    extra_tags: list[str] = field(default_factory=list)
+    listed: bool = True
 
     def add_commit(self, files: dict[str, bytes], ref: str | None = "main") -> str:
         digest = hashlib.sha1(json.dumps(sorted((k, hashlib.sha256(v).hexdigest()) for k, v in files.items())).encode())
@@ -125,6 +133,31 @@ class FakeHub:
                     if info is None:
                         return self._error(401, "Unauthorized")
                     return self._send(200, json.dumps(info).encode(), {"Content-Type": "application/json"})
+                if parts == ["api", "models"]:
+                    query = parse_qs(parsed.query)
+                    if any(self._token() for _ in [0]):
+                        hub.requests.append(("LIST-WITH-TOKEN", self.path, True))
+                    items = [r for r in hub.repos.values() if r.listed and not r.removed and not r.private]
+                    if query.get("author"):
+                        items = [r for r in items if r.repo_id.split("/")[0] == query["author"][0]]
+                    if query.get("pipeline_tag"):
+                        items = [r for r in items if r.pipeline == query["pipeline_tag"][0]]
+                    for f in query.get("filter", []):
+                        items = [r for r in items if f in r.extra_tags]
+                    key = {"trendingScore": lambda r: r.trending, "downloads": lambda r: r.downloads,
+                           "likes": lambda r: r.likes, "createdAt": lambda r: r.created_at}.get(
+                               (query.get("sort") or ["downloads"])[0], lambda r: r.downloads)
+                    items.sort(key=key, reverse=True)
+                    limit = int((query.get("limit") or ["50"])[0])
+                    body = [{
+                        "id": r.repo_id, "modelId": r.repo_id, "author": r.repo_id.split("/")[0],
+                        "downloads": r.downloads, "likes": r.likes, "trendingScore": r.trending,
+                        "createdAt": r.created_at, "lastModified": r.created_at, "pipeline_tag": r.pipeline,
+                        "gated": "manual" if r.gated else False, "library_name": "transformers",
+                        "tags": [*r.extra_tags, *([f"license:{r.license}"] if r.license else [])],
+                        **({"safetensors": {"parameters": {"BF16": r.params}, "total": r.params}} if r.params else {}),
+                    } for r in items[:limit]]
+                    return self._send(200, json.dumps(body).encode(), {"Content-Type": "application/json"})
                 if len(parts) >= 6 and parts[0] == "api" and parts[1] == "models" and parts[4] == "revision":
                     repo_id = f"{parts[2]}/{parts[3]}"
                     revision = "/".join(parts[5:])
@@ -145,8 +178,11 @@ class FakeHub:
                     body = {
                         "id": repo_id, "modelId": repo_id, "sha": commit, "private": repo.private,
                         "gated": "manual" if repo.gated else False, "disabled": False, "downloads": 0, "likes": 0,
-                        "tags": ["transformers", f"license:{repo.license}"] if repo.license else ["transformers"],
-                        "cardData": {"license": repo.license} if repo.license else {},
+                        "tags": ["transformers", *repo.extra_tags, *([f"license:{repo.license}"] if repo.license else [])],
+                        "cardData": {**({"license": repo.license} if repo.license else {}),
+                                     **({"base_model": next(t.split(":")[-1] for t in repo.extra_tags
+                                                            if t.startswith("base_model:"))}
+                                        if any(t.startswith("base_model:") for t in repo.extra_tags) else {})},
                         "lastModified": "2026-11-30T12:00:00.000Z", "siblings": siblings,
                     }
                     return self._send(200, json.dumps(body).encode(), {"Content-Type": "application/json"})
