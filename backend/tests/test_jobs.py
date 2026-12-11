@@ -154,7 +154,7 @@ def test_enospc_mid_write_keeps_partial_and_recovers(ready_ark, toy_repo, dirs, 
     preview = ready_ark.resolve("acme/toy-llm")
     job = ready_ark.wait_job(ready_ark.confirm(preview["preview_id"])["job"]["id"])
     assert job["state"] == "failed" and job["error_code"] == "disk_full", job
-    assert "full" in job["error_message"].lower()
+    assert "filled up" in job["error_message"].lower()
     assert not (dirs["archive"] / "snapshots" / "acme").exists()
     monkeypatch.delenv("LLM_ARK_FAULTS")
     ready_ark.post(f"/api/jobs/{job['id']}/retry")

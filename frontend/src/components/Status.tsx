@@ -85,8 +85,13 @@ export function statusInfo(m: Pick<ModelSummary, 'status' | 'status_detail' | 'p
   }
 }
 
-export function StatusLabel({ model, showBar = false }: { model: Pick<ModelSummary, 'status' | 'status_detail' | 'progress'>; showBar?: boolean }) {
-  const info = statusInfo(model);
+const SAVED = new Set(['intact', 'intact_upstream_gone', 'unverified', 'missing', 'damaged']);
+
+export function StatusLabel({ model, showBar = false, offline = false }: { model: Pick<ModelSummary, 'status' | 'status_detail' | 'progress'>; showBar?: boolean; offline?: boolean }) {
+  const info =
+    offline && SAVED.has(model.status)
+      ? { tone: 'warn' as const, shape: 'dashed' as const, label: 'Unreachable · share offline' }
+      : statusInfo(model);
   const pct =
     model.progress?.bytes_total && model.progress.bytes_done !== undefined
       ? Math.min(100, (100 * model.progress.bytes_done) / model.progress.bytes_total)

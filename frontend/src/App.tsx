@@ -117,16 +117,19 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
         {s ? (
           <div className="capacity" aria-label="Archive capacity">
             <div>
-              <strong>{s.label || 'Archive'}</strong> · {s.state === 'ready' ? 'ready' : s.state.replace(/_/g, ' ')}
+              <strong>{s.label || 'Archive'}</strong> ·{' '}
+              {s.state === 'ready' ? 'ready' : s.state === 'read_only' ? 'read-only' : ['not_mounted', 'marker_missing', 'wrong_archive', 'unreadable'].includes(s.state) ? 'offline' : s.state.replace(/_/g, ' ')}
             </div>
             {s.total_bytes ? (
               <div className="meter" aria-hidden="true">
                 <i style={{ width: `${Math.min(100, (100 * (s.total_bytes - (s.free_bytes ?? 0))) / s.total_bytes)}%` }} />
               </div>
             ) : null}
-            <div>
-              <strong>{bytes(s.free_bytes)}</strong> free{s.total_bytes ? ` of ${bytes(s.total_bytes)}` : ''}
-            </div>
+            {s.free_bytes !== null ? (
+              <div>
+                <strong>{bytes(s.free_bytes)}</strong> free{s.total_bytes ? ` of ${bytes(s.total_bytes)}` : ''}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </aside>

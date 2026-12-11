@@ -237,7 +237,7 @@ export function StorageSetup({ info, onChanged, reload }: { info: StorageInfo; o
       <Dialog open={confirmAdopt} title="Adopt this archive?" onClose={() => setConfirmAdopt(false)}>
         <p>
           LLM Ark will rebuild its library from the {info.existing_snapshots ?? 0} snapshot manifests in <code>{info.path}</code>. No model files are changed or
-          moved. Afterwards, run Verify offline on each model to confirm its files on this server.
+          moved. Afterwards, choose Verify all in the Library to confirm every file on this server.
         </p>
         <div className="dialog-actions">
           <button className="btn" onClick={() => setConfirmAdopt(false)}>

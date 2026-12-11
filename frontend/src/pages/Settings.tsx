@@ -83,10 +83,6 @@ function StorageSection({ s }: { s: StorageInfo }) {
             {used !== null ? ` (${bytes(used)} used)` : ''}
           </dd>
         </div>
-        <div>
-          <dt>State</dt>
-          <dd>{s.headline}</dd>
-        </div>
       </dl>
       {s.state !== 'ready' ? <Notice tone={s.state === 'read_only' ? 'warn' : 'bad'} title={s.headline}>{s.detail}</Notice> : null}
       <StorageChecks info={s} />
@@ -113,6 +109,14 @@ function StorageSection({ s }: { s: StorageInfo }) {
             {busy ? 'Writing…' : 'Back up catalog now'}
           </button>
         </div>
+      </div>
+      <div className="stack-sm">
+        <h3>Restoring on another machine</h3>
+        <p className="small">
+          Copy the whole archive share, hidden files included (<code>rsync -a</code>), start LLM Ark there with empty appdata, choose Inspect read-only, then
+          Adopt this archive, then Verify all. No internet is needed. Every snapshot also carries its own <code>llm-ark.json</code> manifest, so files can be
+          checked without LLM Ark. This copy is preserved, not backed up: keep a second, independent copy elsewhere.
+        </p>
       </div>
       {s.export ? (
         <div className="stack-sm">

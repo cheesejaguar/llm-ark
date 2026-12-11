@@ -35,7 +35,6 @@ export function IntegrityStrip({
       </div>
       <div className="strip-scale" aria-hidden="true">
         <span>0</span>
-        <span>{bytes(total / 2)}</span>
         <span>{bytes(total)}</span>
       </div>
       <div className="counts">

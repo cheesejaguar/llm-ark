@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { api, type FileRow, type ModelDetail, type Snapshot } from '../api';
+import { api, ApiError, type FileRow, type ModelDetail, type Snapshot } from '../api';
 import { BackIcon, CloseIcon } from '../components/icons';
 import { IntegrityStrip } from '../components/IntegrityStrip';
 import { StatusLabel } from '../components/Status';
@@ -62,7 +62,9 @@ export function Inspector() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) close();
+      const target = e.target as HTMLElement | null;
+      const typing = !!target && (target.closest('input, textarea, select, [contenteditable="true"]') !== null);
+      if (e.key === 'Escape' && !typing && !document.querySelector('dialog[open]')) close();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -113,6 +115,21 @@ export function Inspector() {
   );
 }
 
+function PathText({ value }: { value: string }) {
+  const parts = value.split('/');
+  return (
+    <span className="path">
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i ? '/' : ''}
+          {p}
+          {i < parts.length - 1 ? <wbr /> : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function useJob() {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -132,7 +149,13 @@ function useJob() {
   return { busy, error, run, setError };
 }
 
-function finding(d: ModelDetail, snap?: Snapshot) {
+function finding(d: ModelDetail, snap?: Snapshot, offline = false) {
+  if (offline && snap)
+    return (
+      <Notice tone="warn" title="Archive share offline. Files cannot be checked right now.">
+        The last verification is shown below. Nothing was changed; once the share is back, Verify offline confirms the files again.
+      </Notice>
+    );
   if (d.progress && (d.progress.state === 'running' || d.progress.state === 'queued')) return null;
   if (!snap) {
     if (d.last_error)
@@ -183,20 +206,19 @@ function finding(d: ModelDetail, snap?: Snapshot) {
 
 function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: ModelDetail; snap?: Snapshot; files: FileRow[] | null; filesError: unknown; onChanged: () => void; tabHref: (t: Tab) => string }) {
   const job = useJob();
-  const navigate = useNavigate();
   const live = useLive();
   const active = d.progress && (d.progress.state === 'running' || d.progress.state === 'queued') ? d.progress : null;
   const lp = active?.job_id ? live.progress[active.job_id] : undefined;
   const done = lp?.bytes_done ?? active?.bytes_done ?? 0;
   const total = lp?.bytes_total ?? active?.bytes_total ?? 0;
   const problems = snap ? (snap.verify_counts.missing ?? 0) + (snap.verify_counts.damaged ?? 0) : 0;
+  const offline = filesError instanceof ApiError && filesError.code === 'storage_unavailable';
   const startJob = (kind: string) =>
     job.run(kind, async () => {
       if (!snap) return;
-      const r = await api<{ job: { id: number } }>('/api/jobs', { method: 'POST', body: { kind, repo_id: d.repo_id, commit: snap.commit } });
+      await api<{ job: { id: number } }>('/api/jobs', { method: 'POST', body: { kind, repo_id: d.repo_id, commit: snap.commit } });
       onChanged();
-      if (kind !== 'verify') navigate(`/transfers/${r.job.id}`);
-    }, kind === 'verify' ? 'Verification queued' : undefined);
+    }, kind === 'verify' ? 'Verification queued. Follow it in Transfers.' : 'Repair queued. Follow it in Transfers.');
   const checkUpstream = () =>
     job.run('check', async () => {
       await api(`/api/models/${d.repo_id}/check-upstream`, { method: 'POST' });
@@ -207,7 +229,7 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
     : 'Not verified here';
   return (
     <div className="stack">
-      {finding(d, snap) ?? (
+      {finding(d, snap, offline) ?? (
         <div>
           <StatusLabel model={d} />
         </div>
@@ -228,7 +250,7 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
         </div>
       ) : null}
       {snap && files ? <IntegrityStrip files={files} checkedLabel={checkedLabel} filesHref={tabHref('files') + (problems ? '&problems=1' : '')} /> : null}
-      {filesError ? <ErrorNotice error={filesError} /> : null}
+      {filesError && !offline ? <ErrorNotice error={filesError} /> : null}
       <ErrorNotice error={job.error} />
       {snap ? (
         <div className="actions">
@@ -277,7 +299,7 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
           <dd>{d.upstream?.checked_at ? `${d.upstream.message ?? d.upstream.state} Checked ${ago(d.upstream.checked_at)}.` : 'Not checked yet.'}</dd>
           <dt>Local path</dt>
           <dd>
-            <span className="path">{snap.payload_path}</span> <CopyButton value={snap.payload_path} label="Copy path" />
+            <PathText value={snap.payload_path} /> <CopyButton value={snap.payload_path} label="Copy path" />
           </dd>
         </dl>
       ) : null}
@@ -406,8 +428,8 @@ function RevisionsTab({ d, onChanged }: { d: ModelDetail; onChanged: () => void 
               <Link className="btn small" to={`?tab=overview&rev=${s.commit}`}>
                 Inspect
               </Link>
-              <button className="btn small danger" onClick={() => setRemoving(s)}>
-                Move to quarantine
+              <button className="btn small quiet danger" onClick={() => setRemoving(s)}>
+                Move to quarantine…
               </button>
             </div>
           </div>
@@ -454,6 +476,11 @@ function RevisionsTab({ d, onChanged }: { d: ModelDetail; onChanged: () => void 
                 {bytes(removing.bytes)} · {plural(removing.files, 'file')}
               </dd>
             </dl>
+            {d.upstream?.state === 'gone' ? (
+              <Notice tone="warn" title="Hugging Face no longer lists this model.">
+                This may be the only copy anywhere. Quarantine keeps it on the share until you purge it, but make sure you have another backup first.
+              </Notice>
+            ) : null}
             <p className="small">
               The folder moves to <code>.llm-ark/quarantine/</code> on the same share. Nothing is deleted and space is not freed until you purge it. You can restore it
               any time before then.
@@ -524,7 +551,7 @@ function ProvenanceTab({ d, snap }: { d: ModelDetail; snap?: Snapshot }) {
         </dd>
         <dt>Manifest</dt>
         <dd>
-          <span className="path">{snap.path}/llm-ark.json</span>
+          <PathText value={`${snap.path}/llm-ark.json`} />
         </dd>
       </dl>
       <p className="small muted">A checksum match proves the files are exactly what was published at this commit. It does not prove the model works, is safe, or runs in your software.</p>
@@ -532,7 +559,7 @@ function ProvenanceTab({ d, snap }: { d: ModelDetail; snap?: Snapshot }) {
         <h3>Use or copy it elsewhere</h3>
         <p className="small">Point your runtime at the model folder; it is a normal Hugging Face snapshot:</p>
         <div className="row">
-          <span className="path">{runtimePath}</span>
+          <PathText value={runtimePath} />
           <CopyButton value={runtimePath} label="Copy path" />
         </div>
         <p className="small">

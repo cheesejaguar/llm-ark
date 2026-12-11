@@ -119,7 +119,6 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
 }
 
 function PreviewCard({ p, onQueue, onCancel, busy, storageBlocked }: { p: Preview; onQueue: () => void; onCancel: () => void; busy: boolean; storageBlocked: boolean }) {
-  const largest = [...p.files].sort((a, b) => b.size - a.size).slice(0, 8);
   const already = p.duplicate === 'saved';
   const queued = p.duplicate === 'queued';
   return (
@@ -201,7 +200,7 @@ function PreviewCard({ p, onQueue, onCancel, busy, storageBlocked }: { p: Previe
             </tr>
           </thead>
           <tbody>
-            {(p.files.length > 200 ? largest : p.files).map((f) => (
+            {[...p.files].sort((a, b) => b.size - a.size).map((f) => (
               <tr key={f.path}>
                 <td className="fname">{f.path}</td>
                 <td className="num nowrap">{bytes(f.size)}</td>

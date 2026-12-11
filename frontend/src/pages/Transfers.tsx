@@ -172,6 +172,9 @@ export function TransferDetail() {
               <span>{jobLine(j, p?.bytes_done, p?.bytes_total, p?.rate_bps, p?.eta_seconds)}</span>
             </div>
             {j.state === 'running' && total ? <ProgressBar value={done} max={total} label="Transfer progress" /> : null}
+            {running && j.kind === 'archive' ? (
+              <p className="small muted">Stop keeps the downloaded data in staging, so Retry download resumes. Closing the browser does not stop the transfer.</p>
+            ) : null}
           </div>
           {j.state === 'failed' ? (
             <Notice tone="bad" title={j.error_message?.split('. ')[0] + '.'}>
@@ -230,7 +233,7 @@ export function TransferDetail() {
                   {fileList.map((f) => (
                     <tr key={f.path}>
                       <td className="fname">{f.path}</td>
-                      <td className="nowrap">{f.state === 'done' ? 'On disk' : f.state === 'partial' ? 'Partial' : 'Waiting'}</td>
+                      <td className="nowrap">{f.state === 'done' ? 'On disk' : f.state === 'partial' ? (f.bytes_done ? 'Partial' : 'Starting') : 'Waiting'}</td>
                       <td className="num nowrap">
                         {f.state === 'done' ? bytes(f.size) : `${bytes(f.bytes_done)} of ${bytes(f.size)}`}
                       </td>

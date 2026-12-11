@@ -576,6 +576,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response.status_code = 201 if result["created"] else 200
         return result
 
+    class VerifyManyBody(BaseModel):
+        repo_ids: list[str] = Field(max_length=5000)
+
+    @app.post("/api/verify-many")
+    def verify_many(body: VerifyManyBody, request: Request, session=Depends(current_session)):
+        """Queue a full offline verification for every saved revision of the given models."""
+        require_not_demo()
+        state = st(request)
+        status = state.supervisor.storage(refresh=True)
+        if not status.can_read:
+            raise ApiError("storage_unavailable", status.headline, 409, status.detail)
+        queued, already, total_bytes = 0, 0, 0
+        for repo_id in dict.fromkeys(body.repo_ids):
+            validate_repo_id(repo_id)
+            rows = state.db.query(
+                "SELECT s.id, s.commit_sha, s.bytes, s.file_count FROM snapshots s JOIN models m ON m.id = s.model_id "
+                "WHERE m.repo_id = ? AND s.state = 'complete' ORDER BY COALESCE(s.verified_at, 0)",
+                (repo_id,),
+            )
+            for row in rows:
+                result = state.supervisor.enqueue("verify", repo_id, commit=row["commit_sha"], snapshot_id=row["id"],
+                                                  plan={"total_bytes": row["bytes"], "file_count": row["file_count"]})
+                if result["created"]:
+                    queued += 1
+                    total_bytes += row["bytes"]
+                else:
+                    already += 1
+        return {"queued": queued, "already_queued": already, "bytes": total_bytes}
+
     @app.get("/api/jobs")
     def jobs(request: Request, session=Depends(current_session)):
         state = st(request)
@@ -666,7 +695,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {
             "models": models,
             "totals": {"models": len(models), "bytes": sum(m["bytes"] for m in models if m["revisions"]),
-                       "attention": sum(1 for m in models if m["status"] in {"damaged", "missing", "failed"})},
+                       "attention": sum(1 for m in models if m["status"] in {"damaged", "missing", "failed", "unverified"})},
             "storage": {"state": status.state, "headline": status.headline, "detail": status.detail,
                         "free_bytes": status.free_bytes, "total_bytes": status.total_bytes, "label": status.label,
                         "archive_id": status.archive_id, "can_write": status.can_write},

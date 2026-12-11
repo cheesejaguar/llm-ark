@@ -36,6 +36,8 @@ three state colors that only appear where they carry meaning.
 
 Light and dark follow `prefers-color-scheme` with a manual override in
 Settings. Dark is graphite ink, not black, with copper lifted for contrast.
+Copper is reserved for the primary action, selection, focus, links and
+progress fills; quiet controls use ink.
 
 ## Type
 
@@ -52,17 +54,22 @@ Settings. Dark is graphite ink, not black, with copper lifted for contrast.
 - Desktop (≥1100px): 216px nav rail · table · 440px inspector. The inspector
   is a route (`/library/:owner/:repo`) that keeps the table's query string
   and scroll position.
-- Tablet (760–1099px): rail collapses to 64px icons with labels in
-  tooltips plus visible text; the inspector overlays the table as a sheet.
+- Tablet (760–1099px): an 84px rail with small labels under the icons and the
+  active-transfer count; the inspector overlays the table as a sheet and
+  everything behind it becomes `inert`.
 - Phone (<760px): bottom tab bar (Library, Transfers, Settings); the table
-  becomes a list with the same primary action; the inspector is a full-screen
-  page with a Back control.
+  becomes a list with the same primary action and the verification age under
+  each status; the inspector is a full-screen page with a Back control.
+- Whenever the "Last verified" column is hidden, the age moves into the status
+  cell ("checked 12 days ago"); after 90 days it reads "last checked …" in the
+  warning color.
 - 8px spacing grid; dense rows 44px minimum target height.
 
 ## Components
 
 - **Buttons:** primary (copper fill), secondary (sheet + strong rule),
-  quiet (text only), danger (bad-colored text, used inside confirmations).
+  quiet (ink text, no border: close, copy, back), danger (bad-colored text;
+  filled only as the confirm button inside a destructive dialog).
   Radius 6px. Visible focus ring: 2px copper + 2px offset.
 - **Inputs / selects:** native elements, 36px tall, strong rule border.
 - **Table:** semantic `<table>` with sortable `<th>` buttons
@@ -71,7 +78,8 @@ Settings. Dark is graphite ink, not black, with copper lifted for contrast.
 - **Status:** shape + text, never color alone. Filled square = intact;
   half-filled = in progress; dashed outline = missing; hatched = damaged;
   outline = not verified; cross = failed; struck square = gone upstream
-  (local copy unaffected).
+  (local copy unaffected); dashed + "Unreachable · share offline" when the
+  archive cannot be read, so the Library never claims integrity it cannot check.
 - **Alerts:** full 1px border + tint (no side bars). The first sentence is
   the finding in bold; the rest says what was not touched and what to do.
 - **Dialogs:** native `<dialog>` for destructive confirmations only;
@@ -80,9 +88,10 @@ Settings. Dark is graphite ink, not black, with copper lifted for contrast.
 ## Signature: the integrity strip
 
 A slim (22px) strip in the inspector, one cell per file, cell width
-proportional to bytes with a 4px minimum, in path order. Verified = ink fill;
-missing = dashed bad outline, empty; damaged = bad hatching; not checked =
-outline only. Under it: a byte scale (0, midpoint, total), then counts as text
+proportional to bytes (tiny files get a floor so they stay visible, 4px
+minimum), in path order. Verified = ink fill; missing = dashed bad outline,
+empty; damaged = bad hatching; not checked = outline only. Under it: a byte
+scale (0 and total only, since the floor makes a midpoint inexact), then counts as text
 ("12 verified · 2 missing · 0 damaged") and a link that jumps to the Files
 tab filtered to the problem files. A caption states when and how it was
 checked ("Full rehash today at 09:14"). The strip has `role="img"` with the

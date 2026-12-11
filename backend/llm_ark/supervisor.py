@@ -29,6 +29,13 @@ from .storage import ArchiveStatus, WriterLock, ensure_control_dirs, inspect_arc
 log = logging.getLogger("llm_ark.supervisor")
 
 WRITE_KINDS = {"archive", "repair", "export", "purge"}
+PHASE_LOG = {
+    "downloading": "Downloading files into staging (resumable).",
+    "verifying": "Reading every byte back from disk and checking its hashes.",
+    "publishing": "Saving: moving the verified snapshot into place in one step.",
+    "preparing": "Preparing a repair copy beside the saved one (hard links, no extra space).",
+    "copying": "Copying files to the export folder.",
+}
 
 
 class JobError(Exception):
@@ -407,7 +414,7 @@ class Supervisor:
                     updates["bytes_done"] = 0
                     updates["files_done"] = 0
                 self._update(job_id, **updates)
-                self._log(job_id, f"Phase: {msg['phase']}")
+                self._log(job_id, PHASE_LOG.get(msg["phase"], f"Phase: {msg['phase']}"))
                 self.broker.publish("job", job_id=job_id, state="running", phase=msg["phase"], repo_id=job["repo_id"])
             elif kind == "progress":
                 rate, eta = meter.sample(msg.get("bytes_done", 0), msg.get("bytes_total") or job["bytes_total"])

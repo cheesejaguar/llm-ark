@@ -86,8 +86,8 @@ def _classify_os_error(exc: OSError, context: str) -> JobFailed:
     if exc.errno == errno.ENOSPC or exc.errno == getattr(errno, "EDQUOT", -1):
         return JobFailed(
             "disk_full",
-            f"Archive disk is full while {context}. The partial download is kept so it can resume; free space, then "
-            "choose Retry download.",
+            f"The archive disk filled up while {context}. The partial download is kept so it can resume; free space, "
+            "then choose Retry download.",
         )
     if exc.errno == errno.EROFS:
         return JobFailed("read_only", f"Archive became read-only while {context}. Nothing was published.")

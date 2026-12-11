@@ -173,8 +173,8 @@ def seed_demo(db: Database) -> None:
                         "files_total, error_code, error_message, created_at, started_at, finished_at, updated_at) "
                         "VALUES ('archive',?,?,'main','failed',?,?,?,?,?,?,?,?,?,?)",
                         (repo_id, commit, json.dumps(plan), total, int(total * 0.61), len(files), "disk_full",
-                         "Archive disk is full while downloading. The partial download is kept so it can resume; free "
-                         "space, then choose Retry download.", now - DAY, now - DAY, now - DAY + 5400, now - DAY + 5400),
+                         "The archive disk filled up while downloading. The partial download is kept so it can resume; "
+                         "free space, then choose Retry download.", now - DAY, now - DAY, now - DAY + 5400, now - DAY + 5400),
                     )
         conn.execute("INSERT INTO settings(key, value) VALUES ('demo_seeded', 'true')")
 

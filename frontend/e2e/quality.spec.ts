@@ -76,6 +76,20 @@ test('keyboard only: skip link, row to inspector, Escape returns focus', async (
   await expect(page.getByRole('link', { name: name! })).toBeFocused();
 });
 
+test('phone inspector keeps focus inside the overlay', async ({ page }) => {
+  await signIn(page, DEMO, 'demo');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(DEMO + '/library/deepseek-ai/DeepSeek-R1-Distill-Qwen-14B');
+  await expect(page.getByRole('heading', { level: 2, name: 'DeepSeek-R1-Distill-Qwen-14B' })).toBeFocused();
+  for (let i = 0; i < 40; i++) {
+    await page.keyboard.press('Tab');
+    const inList = await page.evaluate(() => !!document.activeElement?.closest('.library-list, .tabbar, .rail, .skip-link'));
+    expect(inList, `Tab ${i + 1} must not reach content hidden behind the inspector`).toBeFalsy();
+  }
+  await page.getByRole('link', { name: 'Library' }).first().click();
+  await expect(page.locator('.library-list')).not.toHaveAttribute('inert', '');
+});
+
 test('focus is never hidden under sticky headers; controls meet 24px minimum target', async ({ page }) => {
   await signIn(page, DEMO, 'demo');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -128,7 +142,7 @@ test('1,000-model library stays responsive', async ({ page }) => {
   });
   const t0 = Date.now();
   await page.goto(DEMO1000 + '/library');
-  await expect(page.getByText(/1,?013 models/)).toBeVisible();
+  await expect(page.locator('.page-head .sum')).toContainText(/1,?013 models/);
   const firstRows = Date.now() - t0;
   const rows = await page.locator('table.models tbody tr').count();
   expect(rows).toBe(1013);

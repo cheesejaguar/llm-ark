@@ -1,5 +1,5 @@
 // Small shared primitives: dialog with focus restore, copy button, notice, progress, toasts, async hook.
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api';
 import { CheckIcon, CopyIcon } from './icons';
 
@@ -39,7 +39,8 @@ export function Dialog({
     el.addEventListener('close', handle);
     return () => el.removeEventListener('close', handle);
   }, [onClose]);
-  const id = labelledBy ?? 'dialog-title';
+  const autoId = useId();
+  const id = labelledBy ?? `dialog-${autoId}`;
   return (
     <dialog ref={ref} className="dialog" aria-labelledby={id}>
       {open ? (

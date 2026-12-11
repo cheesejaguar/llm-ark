@@ -166,7 +166,8 @@ def inspect_archive(
         return ArchiveStatus(
             "not_mounted",
             "Archive share missing. No files written.",
-            f"Nothing is mounted at {path}. Map your archive share to {path} in the container settings, then check again.",
+            f"Nothing is mounted at {path}. Map your archive share to this path in the container settings, then check "
+            "again. Saved models are untouched.",
             path,
             expected_id=expected_id,
         )

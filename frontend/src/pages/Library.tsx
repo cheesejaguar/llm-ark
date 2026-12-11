@@ -1,10 +1,10 @@
-import { useDeferredValue, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { Link, Outlet, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
-import type { LibraryResponse, ModelSummary } from '../api';
+import { api, type LibraryResponse, type ModelSummary } from '../api';
 import { PlusIcon, SearchIcon, SortIcon } from '../components/icons';
 import { StatusLabel } from '../components/Status';
-import { ErrorNotice, useTitle } from '../components/ui';
-import { ago, bytes, plural } from '../format';
+import { Dialog, ErrorNotice, useTitle, useToast } from '../components/ui';
+import { ago, bytes, duration, plural } from '../format';
 import { useLive } from '../live';
 
 type SortKey = 'name' | 'size' | 'verified' | 'added' | 'revisions' | 'status';
@@ -17,6 +17,11 @@ const STATUS_FILTERS: { value: string; label: string; test: (m: ModelSummary) =>
   { value: 'unverified', label: 'Not verified here', test: (m) => m.status === 'unverified' },
   { value: 'gone', label: 'Gone from Hugging Face', test: (m) => m.upstream_state === 'gone' },
 ];
+
+const STALE_SECONDS = 90 * 86400;
+const stale = (m: ModelSummary) => !!m.last_verified_at && Date.now() / 1000 - m.last_verified_at > STALE_SECONDS;
+const ageText = (m: ModelSummary) =>
+  m.last_verified_at ? `${stale(m) ? 'last checked' : 'checked'} ${ago(m.last_verified_at)}` : 'not verified here';
 
 const STATUS_ORDER: Record<string, number> = {
   damaged: 0, missing: 1, failed: 2, unverified: 3, downloading: 4, verifying: 4, repairing: 4, queued: 5, canceled: 6, intact_upstream_gone: 7, intact: 8, empty: 9,
@@ -104,6 +109,44 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
     </th>
   );
   const failures = data?.recent_failures ?? [];
+  const offline = !!data && !['ready', 'read_only', 'busy'].includes(data.storage.state);
+  const toast = useToast();
+  const [verifyAsk, setVerifyAsk] = useState(false);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const verifiable = models.filter((m) => m.revisions > 0);
+  const verifyBytes = verifiable.reduce((n, m) => n + m.bytes, 0);
+  const verifyAll = async () => {
+    setVerifyBusy(true);
+    try {
+      const r = await api<{ queued: number; already_queued: number }>('/api/verify-many', { method: 'POST', body: { repo_ids: verifiable.map((m) => m.repo_id) } });
+      toast(`Queued ${plural(r.queued, 'verification')}${r.already_queued ? ` (${r.already_queued} already queued)` : ''}. They run one at a time in Transfers.`);
+      setVerifyAsk(false);
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+  const isEmpty = !!data && data.models.length === 0;
+  // When the inspector covers the list (tablet and phone), take everything behind it out of the
+  // tab order and the accessibility tree so focus can never land on a hidden control.
+  useEffect(() => {
+    if (!selected) return;
+    const mq = window.matchMedia('(max-width: 1099px)');
+    const apply = () => {
+      const behind = document.querySelectorAll<HTMLElement>('.library-list, .tabbar, .rail, .banner, .skip-link');
+      behind.forEach((el) => {
+        if (mq.matches) el.setAttribute('inert', '');
+        else el.removeAttribute('inert');
+      });
+    };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => {
+      mq.removeEventListener('change', apply);
+      document.querySelectorAll<HTMLElement>('[inert]').forEach((el) => el.removeAttribute('inert'));
+    };
+  }, [selected]);
 
   return (
     <div className={`library ${selected ? 'with-inspector' : ''}`}>
@@ -111,21 +154,31 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
         <div className="library-head">
           <div className="page-head">
             <h1>Library</h1>
-            {data ? (
+            {data && !isEmpty ? (
               <span className="sum">
                 {plural(data.totals.models, 'model')} · {bytes(data.totals.bytes)}
-                {data.totals.attention ? ` · ${data.totals.attention} need${data.totals.attention === 1 ? 's' : ''} attention` : ''}
+                {data.totals.attention ? (
+                  <>
+                    {' · '}
+                    <button className="linkish" onClick={() => setParam('status', 'attention')}>
+                      {data.totals.attention} need{data.totals.attention === 1 ? 's' : ''} attention
+                    </button>
+                  </>
+                ) : null}
               </span>
             ) : null}
           </div>
           {failures.length ? (
-            <p className="small muted" style={{ marginTop: 6 }}>
-              Recent trouble: {failures[0].repo_id} — {failures[0].message?.split('.')[0]}.{' '}
-              <Link to={`/transfers/${failures[0].job_id}`}>View transfer</Link>
-              {failures.length > 1 ? ` (and ${failures.length - 1} more)` : ''}
-            </p>
+            <ul className="trouble" aria-label="Recent failures">
+              {failures.slice(0, 3).map((f) => (
+                <li key={f.job_id}>
+                  <b>{f.repo_id}</b>: {f.message?.split('. ')[0].replace(/\.$/, '')}. <Link to={`/transfers/${f.job_id}`}>Open transfer</Link>
+                </li>
+              ))}
+            </ul>
           ) : null}
         </div>
+        {isEmpty ? null : (
         <div className="toolbar" role="search">
           <div className="search">
             <SearchIcon />
@@ -177,14 +230,38 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
             <PlusIcon /> Add model
           </Link>
         </div>
-        {filtering && data ? (
-          <div className="filter-summary" role="status">
-            Showing {models.length} of {data.models.length}.{' '}
-            <button className="linkish" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
-              Clear filters
-            </button>
+        )}
+        {data && !isEmpty ? (
+          <div className="filter-summary">
+            <span role="status">
+              {filtering ? `Showing ${models.length} of ${data.models.length}.` : `${plural(data.models.length, 'model')}.`}
+            </span>
+            {filtering ? (
+              <button className="linkish" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+                Clear filters
+              </button>
+            ) : null}
+            {verifiable.length ? (
+              <button className="linkish" onClick={() => setVerifyAsk(true)} disabled={offline}>
+                {filtering ? `Verify these ${verifiable.length}` : 'Verify all'}
+              </button>
+            ) : null}
           </div>
         ) : null}
+        <Dialog open={verifyAsk} title={`Verify ${plural(verifiable.length, 'model')} offline?`} onClose={() => setVerifyAsk(false)}>
+          <p>
+            Every saved revision of these models is read back from disk and rehashed, one at a time: {bytes(verifyBytes)} in all, roughly{' '}
+            {duration(verifyBytes / 150_000_000) ?? 'a few minutes'} on a single hard disk. Nothing is downloaded or changed. You can keep using LLM Ark meanwhile.
+          </p>
+          <div className="dialog-actions">
+            <button className="btn" onClick={() => setVerifyAsk(false)}>
+              Not now
+            </button>
+            <button className="btn primary" onClick={verifyAll} disabled={verifyBusy}>
+              {verifyBusy ? 'Queuing…' : `Verify ${bytes(verifyBytes)}`}
+            </button>
+          </div>
+        </Dialog>
         <div className="table-scroll">
           {error ? (
             <div className="page-pad">
@@ -201,9 +278,12 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
                 Add a Hugging Face model by its ID or page URL. LLM Ark pins the exact commit, downloads every file, verifies each byte and keeps the copy here
                 even if the original changes or disappears.
               </p>
-              <div>
+              <div className="row">
                 <Link className="btn primary" to="/add">
                   <PlusIcon /> Add model
+                </Link>
+                <Link className="btn quiet" to={`/add?repo=${encodeURIComponent('trl-internal-testing/tiny-Qwen2ForCausalLM-2.5')}`}>
+                  Try a 21 MB test model first
                 </Link>
               </div>
             </div>
@@ -240,12 +320,15 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
                         </Link>
                         <div className="owner">{m.owner}</div>
                       </td>
-                      <td className="num col-revs">{m.revisions}</td>
+                      <td className="num col-revs">{m.revisions || '—'}</td>
                       <td className="num col-size">{m.bytes ? bytes(m.bytes) : '—'}</td>
                       <td className="col-status">
-                        <StatusLabel model={m} showBar />
+                        <StatusLabel model={m} showBar offline={offline} />
+                        {m.revisions && m.last_verified_at && m.status !== 'downloading' ? (
+                          <span className={`status-age ${stale(m) ? 'stale' : ''}`}>{ageText(m)}</span>
+                        ) : null}
                       </td>
-                      <td className="col-verified">{m.last_verified_at ? ago(m.last_verified_at) : m.revisions ? 'not here yet' : '—'}</td>
+                      <td className={`col-verified ${stale(m) ? 'stale' : ''}`}>{m.revisions ? ageText(m) : '—'}</td>
                     </tr>
                   );
                 })}

@@ -117,6 +117,18 @@ test('verify offline rehashes and reports the result', async ({ page }) => {
   await expect(page.getByText(/Archive intact\. 6 files match their recorded hashes\./)).toBeVisible({ timeout: 30_000 });
 });
 
+test('verify all queues one offline verification per saved revision', async ({ page }) => {
+  await signIn(page, APP, 'app');
+  await page.goto(APP + '/library');
+  await page.getByRole('button', { name: 'Verify all' }).click();
+  const dialog = page.getByRole('dialog', { name: /Verify 2 models offline\?/ });
+  await expect(dialog).toContainText('Nothing is downloaded or changed');
+  await dialog.getByRole('button', { name: /^Verify / }).click();
+  await expect(page.getByText(/Queued 2 verifications/)).toBeVisible();
+  await page.goto(APP + '/transfers');
+  await expect(page.getByText('Verify offline').first()).toBeVisible();
+});
+
 test('recover from a failed download with Retry download', async ({ page, request }) => {
   await request.post(HUB + '/__admin/break');
   await signIn(page, APP, 'app');
