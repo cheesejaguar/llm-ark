@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chosen direction — Add model and inspector · LLM Ark</title>
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource-variable/archivo/wdth.css">
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource-variable/jetbrains-mono/index.css">
+<style>
+:root { --paper:#ebe8e1; --sheet:#f6f4ef; --ink:#1d1e1b; --ink-2:#474842; --muted:#625f57; --rule:rgba(29,30,27,.13); --rule-strong:rgba(29,30,27,.28); --copper:#9a5530; --copper-ink:#7d3f1f; --copper-wash:rgba(154,85,48,.09); --ok:#2f6a55; --warn:#7a5605; --bad:#a3372a; --font:"Archivo Variable",system-ui,sans-serif; --mono:"JetBrains Mono Variable",ui-monospace,monospace; }
+[data-theme="dark"] { --paper:#171816; --sheet:#1f201d; --ink:#ebe7de; --ink-2:#c7c3b8; --muted:#9c998e; --rule:rgba(235,231,222,.11); --rule-strong:rgba(235,231,222,.24); --copper:#d08f62; --copper-ink:#e0a77e; --copper-wash:rgba(208,143,98,.12); --ok:#82bba4; --warn:#dcae4c; --bad:#e57a69; }
+* { box-sizing:border-box } html,body { margin:0 } body { background:var(--paper); color:var(--ink); font:400 14px/1.45 var(--font); -webkit-font-smoothing:antialiased }
+.grid { display:grid; grid-template-columns: 1fr 1fr; gap: 0; min-height: 100vh; }
+.pane { padding: 28px 32px; border-right: 1px solid var(--rule); display: grid; align-content: start; gap: 18px; }
+.pane.sheet { background: var(--sheet); }
+h1 { font-size: 22px; font-weight: 650; margin: 0; letter-spacing: -.015em; font-stretch: 92% }
+h2 { font-size: 19px; font-weight: 650; margin: 0; font-stretch: 92%; overflow-wrap:anywhere }
+h3 { font-size: 13px; font-weight: 600; margin: 0 0 6px; color: var(--ink-2) }
+label { font-weight: 600; font-size: 13px; display:block; margin-bottom: 6px }
+.hint { color: var(--muted); font-size: 12.5px }
+input { width: 100%; height: 38px; border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--sheet); padding: 0 12px; font: inherit; color: var(--ink) }
+.row { display:flex; gap:8px; align-items:end }
+.btn { height: 36px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--rule-strong); background: var(--sheet); color: var(--ink); font: 600 13.5px var(--font); white-space: nowrap }
+.btn.primary { background: var(--copper); border-color: var(--copper); color: #fff8f2 }
+code, .mono { font: 12.5px var(--mono) }
+dl { display:grid; grid-template-columns: 140px 1fr; gap: 8px 14px; margin:0; font-size: 13.5px }
+dt { color: var(--muted) } dd { margin: 0; font-variant-numeric: tabular-nums }
+.card { border: 1px solid var(--rule); border-radius: 8px; padding: 16px; background: var(--sheet) }
+.note { border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); background: color-mix(in srgb, var(--warn) 8%, transparent); border-radius: 6px; padding: 10px 12px }
+.note b { color: var(--warn) }
+.copy { border: 0; background: none; color: var(--copper-ink); font: 600 12.5px var(--font); padding: 0 4px; text-decoration: underline; }
+.groups { width:100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px }
+.groups td { padding: 6px 0; border-bottom: 1px solid var(--rule) } .groups td:last-child { text-align:right }
+.strip { display:flex; gap:2px; height: 22px } .strip i { flex-grow: var(--w); flex-basis: 4px; min-width: 4px; background: var(--ink-2); border: 1px solid var(--ink-2); border-radius: 1px }
+.strip i.missing { background: transparent; border-style: dashed; border-color: var(--bad) } .strip i.damaged { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 4px); border-color: var(--bad) }
+.scale { display:flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--muted); margin-top: 3px; border-top: 1px solid var(--rule-strong); padding-top: 2px }
+.counts { display:flex; gap: 14px; font-size: 13px; font-variant-numeric: tabular-nums; margin-top: 8px } .counts a { color: var(--copper-ink) }
+.alert { border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent); background: color-mix(in srgb, var(--bad) 7%, transparent); border-radius: 6px; padding: 10px 12px } .alert b { color: var(--bad) }
+.files { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums } .files td { padding: 6px 0; border-bottom: 1px solid var(--rule) } .files td.r { text-align: right } .files .bad { color: var(--bad); font-weight: 600 }
+.tabs { display:flex; gap: 16px; border-bottom: 1px solid var(--rule); font-weight: 600; font-size: 13px } .tabs span { padding: 8px 0; color: var(--muted) } .tabs span[aria-selected] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--copper) }
+.phone { width: 390px; border-left: 1px solid var(--rule); }
+.topbar { display:flex; align-items:center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--rule) }
+.wrap { display: grid; grid-template-columns: 1fr 1fr 390px; min-height: 100vh }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- Desktop: Add model, previewed state -->
+  <section class="pane" aria-label="Add model (desktop)">
+    <h1>Add model</h1>
+    <div>
+      <label for="src">Hugging Face model</label>
+      <div class="row"><input id="src" value="https://huggingface.co/bartowski/Qwen_Qwen3-30B-A3B-GGUF"><input aria-label="Branch, tag or commit" value="main" style="width:140px"><button class="btn">Look up</button></div>
+      <div class="hint" style="margin-top:6px">Paste a repo ID like <code>owner/name</code> or a model page URL. Public models need no login.</div>
+    </div>
+    <div class="card">
+      <h2>bartowski/Qwen_Qwen3-30B-A3B-GGUF</h2>
+      <dl style="margin-top:12px">
+        <dt>Revision</dt><dd><code>3c2b9e1</code> <button class="copy">Copy full hash</button><div class="hint">main resolved 11 Dec 2026, 14:02. The download will use exactly this commit.</div></dd>
+        <dt>Files</dt><dd>31 files · <b>214.6 GB</b> estimated</dd>
+        <dt>License</dt><dd>apache-2.0 (declared)</dd>
+        <dt>Access</dt><dd>Public, no token needed</dd>
+        <dt>In your archive</dt><dd>1 other revision saved (<code>91aa07f</code>, 2 Oct 2026)</dd>
+        <dt>Saves to</dt><dd><code>/archive/snapshots/bartowski/Qwen_Qwen3-30B-A3B-GGUF/3c2b9e1…</code></dd>
+        <dt>Space</dt><dd>18.4 TB free · largest file 32.5 GB</dd>
+      </dl>
+    </div>
+    <div class="note"><b>This repo holds 14 quantizations of the same model.</b> A complete archive keeps all of them, which is why it is about 13× the size of one Q4_K_M file.
+      <table class="groups" style="margin-top:8px"><tr><td>BF16 (2 files)</td><td>61.1 GB</td></tr><tr><td>Q8_0</td><td>32.5 GB</td></tr><tr><td>Q6_K, Q5_K_M, Q4_K_M … (11 more)</td><td>121.0 GB</td></tr></table></div>
+    <div class="row"><button class="btn primary">Archive 214.6 GB</button><button class="btn">Cancel</button></div>
+  </section>
+  <!-- Desktop: inspector, full detail -->
+  <section class="pane sheet" aria-label="Model inspector (desktop)">
+    <div><div class="hint">deepseek-ai</div><h2>DeepSeek-R1-Distill-Qwen-14B</h2></div>
+    <div class="tabs" role="tablist"><span aria-selected="true">Overview</span><span>Files (14)</span><span>Revisions (1)</span><span>Provenance</span></div>
+    <div class="alert"><b>Verification found 2 missing files.</b> The other 12 files match their recorded hashes. Hugging Face still serves this commit, so a repair can restore the missing files without touching the others.</div>
+    <div>
+      <div class="strip" role="img" aria-label="12 verified, 2 missing, 0 damaged"><i style="--w:8700"></i><i class="missing" style="--w:8650"></i><i style="--w:8650"></i><i style="--w:3470"></i><i style="--w:11"></i><i style="--w:1"></i><i class="missing" style="--w:1"></i><i style="--w:1"></i><i style="--w:1"></i><i style="--w:1"></i><i style="--w:1"></i><i style="--w:1"></i><i style="--w:1"></i><i style="--w:1"></i></div>
+      <div class="scale"><span>0</span><span>14.8 GB</span><span>29.5 GB</span></div>
+      <div class="counts"><span><b>12</b> verified</span><span><b style="color:var(--bad)">2</b> missing</span><span><b>0</b> damaged</span><a href="#">Show the 2 missing files</a></div>
+      <div class="hint" style="margin-top:4px">Full rehash today at 09:14 · no Hugging Face access needed</div>
+    </div>
+    <div class="row"><button class="btn primary">Repair 2 files</button><button class="btn">Verify offline</button><button class="btn">Check for new revision</button></div>
+    <table class="files"><tr><td class="bad">Missing</td><td>model-00002-of-00004.safetensors</td><td class="r">8.65 GB</td></tr><tr><td class="bad">Missing</td><td>generation_config.json</td><td class="r">181 B</td></tr><tr><td>Verified</td><td>model-00001-of-00004.safetensors</td><td class="r">8.70 GB</td></tr></table>
+    <dl><dt>Local path</dt><dd><code>/archive/snapshots/deepseek-ai/DeepSeek-R1-Distill-Qwen-14B/6a6f4aa…/models/deepseek-ai/DeepSeek-R1-Distill-Qwen-14B</code> <button class="copy">Copy</button></dd><dt>Upstream</dt><dd>Hugging Face checked 2 days ago · no newer revision</dd></dl>
+  </section>
+  <!-- Phone: full-screen inspector -->
+  <section class="phone" aria-label="Model inspector (phone)">
+    <div class="topbar"><button class="btn" aria-label="Back to Library">← Library</button></div>
+    <div style="padding:16px; display:grid; gap:16px">
+      <div><div class="hint">deepseek-ai</div><h2>DeepSeek-R1-Distill-Qwen-14B</h2></div>
+      <div class="alert"><b>Verification found 2 missing files.</b> 12 files match their recorded hashes.</div>
+      <div><div class="strip"><i style="--w:8700"></i><i class="missing" style="--w:8650"></i><i style="--w:8650"></i><i style="--w:3470"></i><i style="--w:40"></i><i class="missing" style="--w:40"></i><i style="--w:40"></i></div>
+      <div class="counts"><span><b>12</b> verified</span><span><b style="color:var(--bad)">2</b> missing</span><span><b>0</b> damaged</span></div></div>
+      <button class="btn primary" style="height:44px">Repair 2 files</button>
+      <button class="btn" style="height:44px">Verify offline</button>
+      <dl style="grid-template-columns: 110px 1fr"><dt>Revision</dt><dd><code>6a6f4aa</code> · main</dd><dt>Size</dt><dd>29.5 GB · 14 files</dd><dt>License</dt><dd>MIT</dd></dl>
+    </div>
+  </section>
+</div>
+<script>if (location.hash === '#dark') document.documentElement.dataset.theme = 'dark';</script>
+</body>
+</html>

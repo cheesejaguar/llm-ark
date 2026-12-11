@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concept B — Title block · LLM Ark</title>
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource-variable/overpass/index.css">
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource-variable/overpass-mono/index.css">
+<style>
+/* Concept B: "Title block". Ink rail, drafting-ruled table, bottom inspector with a revision block. */
+:root {
+  --paper: #e6e3da; --sheet: #efece5; --ink: #22231f; --ink-2: #4b4c46; --muted: #6a695f;
+  --rule: rgba(34,35,31,.16); --rule-strong: rgba(34,35,31,.42);
+  --copper: #9c5a33; --copper-ink: #7a3f1d; --on-ink: #e9e5db; --on-ink-muted: #a7a398;
+  --ok: #2f6a55; --warn: #8a6208; --bad: #a3372a;
+  --font: "Overpass Variable", system-ui, sans-serif; --mono: "Overpass Mono Variable", ui-monospace, monospace;
+}
+[data-theme="dark"] { --paper: #1a1b19; --sheet: #222320; --ink: #e9e5db; --ink-2: #c4c0b5; --muted: #9a978c; --rule: rgba(233,229,219,.12); --rule-strong: rgba(233,229,219,.3); --copper: #cf8d5f; --copper-ink: #e2a67c; --bad: #e57a69; --warn: #dcae4c; --ok: #82bba4; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--paper); color: var(--ink); font: 400 14px/1.4 var(--font); -webkit-font-smoothing: antialiased; }
+.app { display: grid; grid-template-columns: 76px 1fr; height: 100vh; }
+.rail { background: #22231f; color: var(--on-ink); display: flex; flex-direction: column; align-items: center; padding: 16px 0; gap: 20px; }
+.rail svg.mark { width: 30px; height: 30px; }
+.rail nav { display: grid; gap: 4px; width: 100%; }
+.rail nav a { color: var(--on-ink-muted); text-decoration: none; font-size: 11.5px; font-weight: 600; text-align: center; padding: 10px 4px; display: grid; justify-items: center; gap: 4px; }
+.rail nav a svg { width: 20px; height: 20px; }
+.rail nav a[aria-current] { color: #fff; background: rgba(233,229,219,.09); }
+main { display: grid; grid-template-rows: auto auto 1fr auto; min-width: 0; min-height: 0; }
+header.page { display: flex; align-items: center; gap: 12px; padding: 18px 24px 12px; }
+h1 { font-size: 21px; font-weight: 700; margin: 0; letter-spacing: -.01em; }
+.toolbar { display: flex; gap: 8px; padding: 0 24px 12px; align-items: center; }
+.search { width: 340px; height: 32px; border: 1px solid var(--rule-strong); border-radius: 2px; background: var(--sheet); padding: 0 10px; font: inherit; }
+.select { height: 32px; border: 1px solid var(--rule-strong); border-radius: 2px; padding: 0 10px; display: flex; align-items: center; font-weight: 600; color: var(--ink-2); }
+.btn { height: 32px; padding: 0 14px; border-radius: 2px; border: 1px solid var(--rule-strong); background: var(--sheet); font: 700 13px var(--font); color: var(--ink); }
+.btn.primary { background: var(--copper); border-color: var(--copper); color: #fff; margin-left: auto; }
+.tablewrap { overflow: auto; margin: 0 24px; border: 1px solid var(--rule-strong); background: var(--sheet); min-height: 0; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13.5px; }
+th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); padding: 8px 10px; border-bottom: 1px solid var(--rule-strong); border-right: 1px solid var(--rule); background: var(--paper); position: sticky; top: 0; }
+td { padding: 7px 10px; border-bottom: 1px solid var(--rule); border-right: 1px solid var(--rule); white-space: nowrap; }
+td.num, th.num { text-align: right; }
+.id { font-weight: 600; } .id small { color: var(--muted); font-weight: 400; }
+tr.sel td { background: rgba(156,90,51,.1); }
+.st { font-weight: 600; } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+.lower { display: grid; grid-template-columns: 1fr 420px; gap: 16px; padding: 14px 24px 18px; }
+.panel { border: 1px solid var(--rule-strong); background: var(--sheet); }
+.panel h2 { margin: 0; padding: 10px 12px; font-size: 16px; border-bottom: 1px solid var(--rule-strong); display: flex; justify-content: space-between; }
+.scale { padding: 12px; }
+.ruler { display: flex; height: 18px; border: 1px solid var(--ink); }
+.ruler i { flex-grow: var(--w); flex-basis: 3px; min-width: 3px; border-right: 1px solid var(--sheet); background: var(--ink); }
+.ruler i.missing { background: repeating-linear-gradient(135deg, var(--bad) 0 2px, transparent 2px 5px); }
+.ticks { display: flex; justify-content: space-between; font: 10.5px var(--mono); color: var(--muted); margin-top: 3px; }
+.counts { margin-top: 8px; font-size: 13px; } .counts b { font-variant-numeric: tabular-nums; }
+.revblock { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.revblock th { position: static; background: transparent; font-size: 10.5px; }
+.revblock td { padding: 6px 10px; }
+.tb { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--rule-strong); }
+.tb div { padding: 8px 12px; border-right: 1px solid var(--rule); font-size: 13px; }
+.tb div:last-child { border-right: 0; }
+.tb small { display: block; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+code { font: 12px var(--mono); }
+@media (max-width: 760px) {
+  .app { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  .rail { order: 2; flex-direction: row; padding: 0; }
+  .rail svg.mark { display: none; }
+  .rail nav { grid-template-columns: repeat(3, 1fr); }
+  .search { width: auto; flex: 1; }
+  .toolbar { flex-wrap: wrap; padding: 0 12px 10px; }
+  .toolbar .select { display: none; }
+  header.page { padding: 14px 12px 10px; }
+  .tablewrap { margin: 0 12px; }
+  th.hide, td.hide { display: none; }
+  .lower { display: none; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <svg class="mark" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-label="LLM Ark"><path d="M3.5 18.5h25l-3.2 7a2 2 0 0 1-1.8 1.2H8.5a2 2 0 0 1-1.8-1.2z" fill="#c98a5e" stroke="#c98a5e"/><path d="M9 18.5v-6.5l7-5 7 5v6.5"/><path d="M13.5 18.5v-4h5v4"/></svg>
+    <nav aria-label="Primary">
+      <a href="#" aria-current="page"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="14" height="14"/><path d="M3 8h14M3 13h14"/></svg>Library</a>
+      <a href="#"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 3v10M6 9l4 4 4-4M3 17h14"/></svg>Transfers</a>
+      <a href="#"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="3"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/></svg>Settings</a>
+    </nav>
+  </aside>
+  <main>
+    <header class="page"><h1>Library</h1><span class="muted">13 models · 1.21 TB</span></header>
+    <div class="toolbar">
+      <input class="search" placeholder="Search models" aria-label="Search models">
+      <div class="select">Status ▾</div><div class="select">Tags ▾</div>
+      <button class="btn primary">Add model</button>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Model</th><th class="num hide">Rev.</th><th class="num">Size</th><th>Status</th><th class="hide">Last verified</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="lower">
+      <section class="panel" aria-label="Inspector">
+        <h2><span>deepseek-ai/DeepSeek-R1-Distill-Qwen-14B</span><span class="bad" style="font-size:13px">2 files missing</span></h2>
+        <div class="scale">
+          <div class="ruler" id="ruler" role="img" aria-label="12 verified, 2 missing"></div>
+          <div class="ticks"><span>0</span><span>7.4 GB</span><span>14.8 GB</span><span>22.1 GB</span><span>29.5 GB</span></div>
+          <div class="counts"><b>12</b> verified · <b class="bad">2</b> missing · <b>0</b> damaged · <a href="#">Show files</a></div>
+        </div>
+        <div class="tb"><div><small>Revision</small><code>6a6f4aa</code></div><div><small>Ref</small>main</div><div><small>License</small>MIT</div><div><small>Checked</small>today</div></div>
+      </section>
+      <section class="panel" aria-label="Revision block">
+        <h2><span>Revisions</span><span class="muted" style="font-size:13px">1 saved</span></h2>
+        <table class="revblock"><thead><tr><th>Rev</th><th>Commit</th><th>Saved</th><th class="num">Size</th></tr></thead>
+          <tbody><tr><td>A</td><td><code>6a6f4aa</code></td><td>14 Nov 2026</td><td class="num">29.5 GB</td></tr></tbody></table>
+        <div class="tb" style="grid-template-columns:1fr 1fr"><div><small>Archive</small>ModelArchive · 7f3a-21c9</div><div><small>Free</small>18.4 TB of 40.0 TB</div></div>
+      </section>
+    </div>
+  </main>
+</div>
+<script src="demo-data.js"></script>
+<script>
+const txt = m => ({ intact: ['', 'Intact'], downloading: ['muted', `Downloading · ${m.progress}%`], missing: ['bad', `${m.missing} files missing`], failed: ['bad', 'Failed'], 'upstream-gone': ['', 'Intact · gone upstream'], unverified: ['warn', 'Not verified'] }[m.status]);
+document.getElementById('rows').innerHTML = ARK_DEMO.models.map(m => { const [c, t] = txt(m); return `<tr class="${m.name.startsWith('DeepSeek') ? 'sel' : ''}"><td class="id">${m.name} <small>${m.owner}</small></td><td class="num hide">${m.revs}</td><td class="num">${m.size}</td><td class="st ${c}">${t}</td><td class="hide">${m.verified}</td></tr>`; }).join('');
+document.getElementById('ruler').innerHTML = ARK_DEMO.selectedFiles.map(f => `<i class="${f.s}" style="--w:${Math.max(f.mb, 1)}"></i>`).join('');
+if (location.hash === '#dark') document.documentElement.dataset.theme = 'dark';
+</script>
+</body>
+</html>

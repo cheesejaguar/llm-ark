@@ -1,0 +1,36 @@
+// Demo data for concept sketches only. Synthetic; sizes and states are illustrative.
+window.ARK_DEMO = {
+  archive: { share: "ModelArchive", id: "7f3a-21c9", free: "18.4 TB", total: "40.0 TB", usedPct: 54, state: "ready" },
+  models: [
+    { owner: "meta-llama", name: "Llama-3.3-70B-Instruct", revs: 2, size: "141.2 GB", status: "intact", verified: "12 days ago", tags: ["chat", "gated"], files: 50 },
+    { owner: "google", name: "gemma-3-27b-it", revs: 1, size: "54.9 GB", status: "downloading", progress: 38, verified: "—", tags: ["chat", "gated"], files: 23 },
+    { owner: "Qwen", name: "Qwen3-32B", revs: 1, size: "65.5 GB", status: "intact", verified: "3 days ago", tags: ["chat", "reasoning"], files: 28 },
+    { owner: "deepseek-ai", name: "DeepSeek-R1-Distill-Qwen-14B", revs: 1, size: "29.5 GB", status: "missing", missing: 2, verified: "today", tags: ["reasoning"], files: 14 },
+    { owner: "bartowski", name: "Qwen_Qwen3-30B-A3B-GGUF", revs: 2, size: "412.0 GB", status: "intact", verified: "21 days ago", tags: ["gguf", "quantized"], files: 31 },
+    { owner: "mistralai", name: "Mistral-Small-3.2-24B-Instruct-2506", revs: 1, size: "48.0 GB", status: "intact", verified: "5 days ago", tags: ["chat"], files: 22 },
+    { owner: "lumen-research", name: "lumen-13b-chat", revs: 3, size: "78.1 GB", status: "upstream-gone", verified: "9 days ago", tags: ["chat"], files: 17 },
+    { owner: "openai", name: "gpt-oss-20b", revs: 1, size: "13.8 GB", status: "intact", verified: "2 months ago", tags: ["chat", "reasoning"], files: 19 },
+    { owner: "allenai", name: "OLMo-2-1124-13B-Instruct", revs: 0, size: "27.3 GB", status: "failed", verified: "—", tags: ["chat"], files: 18 },
+    { owner: "microsoft", name: "Phi-4-mini-instruct", revs: 1, size: "7.7 GB", status: "intact", verified: "1 day ago", tags: ["small"], files: 15 },
+    { owner: "ibm-granite", name: "granite-3.3-8b-instruct", revs: 1, size: "16.3 GB", status: "unverified", verified: "never", tags: ["chat"], files: 16 },
+    { owner: "nomic-ai", name: "nomic-embed-text-v1.5", revs: 1, size: "0.55 GB", status: "intact", verified: "6 days ago", tags: ["embedding"], files: 21 },
+    { owner: "HuggingFaceTB", name: "SmolLM3-3B", revs: 2, size: "12.3 GB", status: "intact", verified: "4 days ago", tags: ["small"], files: 13 },
+  ],
+  // file sizes in MB for the inspector of the selected model (DeepSeek, 2 missing)
+  selectedFiles: [
+    { p: "model-00001-of-00004.safetensors", mb: 8700, s: "ok" },
+    { p: "model-00002-of-00004.safetensors", mb: 8650, s: "missing" },
+    { p: "model-00003-of-00004.safetensors", mb: 8650, s: "ok" },
+    { p: "model-00004-of-00004.safetensors", mb: 3470, s: "ok" },
+    { p: "tokenizer.json", mb: 11, s: "ok" },
+    { p: "config.json", mb: 0.01, s: "ok" },
+    { p: "generation_config.json", mb: 0.01, s: "missing" },
+    { p: "tokenizer_config.json", mb: 0.01, s: "ok" },
+    { p: "model.safetensors.index.json", mb: 0.03, s: "ok" },
+    { p: "README.md", mb: 0.02, s: "ok" },
+    { p: "LICENSE", mb: 0.01, s: "ok" },
+    { p: ".gitattributes", mb: 0.01, s: "ok" },
+    { p: "figures/benchmark.jpg", mb: 0.7, s: "ok" },
+    { p: "special_tokens_map.json", mb: 0.01, s: "ok" },
+  ],
+};
