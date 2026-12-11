@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "ark-demo", "runtimeExecutable": "/Users/aaron/Code/llm-ark/scripts/dev-server.sh", "runtimeArgs": ["demo", "8276"], "port": 8276 },
+    { "name": "ark-dev", "runtimeExecutable": "/Users/aaron/Code/llm-ark/scripts/dev-server.sh", "runtimeArgs": ["real", "8275"], "port": 8275 }
+  ]
+}

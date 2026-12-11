@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from llm_ark.hub import HubError, parse_model_input, weight_groups
+from llm_ark.hub import parse_model_input, weight_groups
 from llm_ark.layout import LayoutError, safe_child, validate_repo_id
 from llm_ark.storage import preflight_space
 

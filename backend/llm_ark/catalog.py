@@ -159,7 +159,13 @@ def model_summary(m, snapshots, active, last_archive) -> dict:
             status, detail = "missing", "Snapshot folder missing"
         else:
             status = "damaged" if p["verify_result"] == "damaged" else "missing"
-            detail = f"{(p['verify_missing'] or 0)} missing, {(p['verify_damaged'] or 0)} damaged"
+            missing, damaged = p["verify_missing"] or 0, p["verify_damaged"] or 0
+            if missing and damaged:
+                detail = f"{damaged} damaged, {missing} missing"
+            elif damaged:
+                detail = f"{damaged} file{'s' if damaged != 1 else ''} damaged"
+            else:
+                detail = f"{missing} file{'s' if missing != 1 else ''} missing"
     elif not complete:
         status = "failed" if last_archive and last_archive["state"] == "failed" else (
             "canceled" if last_archive and last_archive["state"] == "canceled" else "empty")

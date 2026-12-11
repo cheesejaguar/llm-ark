@@ -685,8 +685,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         data = catalog.model_detail(st(request).db, repo_id)
         if data is None:
             raise ApiError("not_found", "That model is not in the library.", 404)
+        shown_root = "/archive" if settings.demo else str(settings.archive_dir)
         for snap in data["snapshots"]:
-            snap["path"] = f"{settings.archive_dir}/{snap['rel_path']}"
+            snap["path"] = f"{shown_root}/{snap['rel_path']}"
             snap["payload_path"] = f"{snap['path']}/models/{repo_id}"
         return data
 

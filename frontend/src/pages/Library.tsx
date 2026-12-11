@@ -1,0 +1,260 @@
+import { useDeferredValue, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
+import { Link, Outlet, useMatch, useNavigate, useSearchParams } from 'react-router-dom';
+import type { LibraryResponse, ModelSummary } from '../api';
+import { PlusIcon, SearchIcon, SortIcon } from '../components/icons';
+import { StatusLabel } from '../components/Status';
+import { ErrorNotice, useTitle } from '../components/ui';
+import { ago, bytes, plural } from '../format';
+import { useLive } from '../live';
+
+type SortKey = 'name' | 'size' | 'verified' | 'added' | 'revisions' | 'status';
+
+const STATUS_FILTERS: { value: string; label: string; test: (m: ModelSummary) => boolean }[] = [
+  { value: 'all', label: 'All statuses', test: () => true },
+  { value: 'attention', label: 'Needs attention', test: (m) => ['missing', 'damaged', 'failed', 'unverified'].includes(m.status) },
+  { value: 'intact', label: 'Intact', test: (m) => m.status === 'intact' || m.status === 'intact_upstream_gone' },
+  { value: 'active', label: 'In progress', test: (m) => ['downloading', 'queued', 'verifying', 'repairing', 'exporting'].includes(m.status) },
+  { value: 'unverified', label: 'Not verified here', test: (m) => m.status === 'unverified' },
+  { value: 'gone', label: 'Gone from Hugging Face', test: (m) => m.upstream_state === 'gone' },
+];
+
+const STATUS_ORDER: Record<string, number> = {
+  damaged: 0, missing: 1, failed: 2, unverified: 3, downloading: 4, verifying: 4, repairing: 4, queued: 5, canceled: 6, intact_upstream_gone: 7, intact: 8, empty: 9,
+};
+
+export function Library({ data, error, loading }: { data: LibraryResponse | null; error: unknown; loading: boolean }) {
+  useTitle('Library');
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const live = useLive();
+  const inspectorMatch = useMatch('/library/:owner/:name');
+  const selected = inspectorMatch ? `${inspectorMatch.params.owner}/${inspectorMatch.params.name}` : null;
+  const q = params.get('q') ?? '';
+  const deferredQ = useDeferredValue(q);
+  const status = params.get('status') ?? 'all';
+  const tag = params.get('tag') ?? '';
+  const sort = (params.get('sort') as SortKey) ?? 'name';
+  const dir = (params.get('dir') as 'asc' | 'desc') ?? (sort === 'name' ? 'asc' : 'desc');
+
+  const setParam = (key: string, value: string | null) => {
+    const next = new URLSearchParams(params);
+    if (value === null || value === '' || (key === 'status' && value === 'all')) next.delete(key);
+    else next.set(key, value);
+    setParams(next, { replace: true });
+  };
+  const setSort = (key: SortKey) => {
+    const next = new URLSearchParams(params);
+    const nextDir = sort === key ? (dir === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc';
+    next.set('sort', key);
+    next.set('dir', nextDir);
+    setParams(next, { replace: true });
+  };
+
+  const models = useMemo(() => {
+    const list = (data?.models ?? []).map((m) => {
+      const p = m.progress?.job_id ? live.progress[m.progress.job_id] : undefined;
+      return p ? { ...m, progress: { ...m.progress, bytes_done: p.bytes_done, bytes_total: p.bytes_total ?? m.progress?.bytes_total, phase: p.phase ?? m.progress?.phase } } : m;
+    });
+    const needle = deferredQ.trim().toLowerCase();
+    const filter = STATUS_FILTERS.find((f) => f.value === status) ?? STATUS_FILTERS[0];
+    const filtered = list.filter((m) => (!needle || m.repo_id.toLowerCase().includes(needle) || (m.license ?? '').toLowerCase().includes(needle)) && filter.test(m) && (!tag || m.tags.includes(tag)));
+    const mul = dir === 'asc' ? 1 : -1;
+    const key = (m: ModelSummary): number | string => {
+      switch (sort) {
+        case 'size':
+          return m.bytes;
+        case 'verified':
+          return m.last_verified_at ?? 0;
+        case 'added':
+          return m.added_at;
+        case 'revisions':
+          return m.revisions;
+        case 'status':
+          return STATUS_ORDER[m.status] ?? 99;
+        default:
+          return `${m.name.toLowerCase()}\u0000${m.owner.toLowerCase()}`;
+      }
+    };
+    return filtered.sort((a, b) => {
+      const ka = key(a);
+      const kb = key(b);
+      if (ka < kb) return -1 * mul;
+      if (ka > kb) return 1 * mul;
+      return a.name.localeCompare(b.name) || a.owner.localeCompare(b.owner);
+    });
+  }, [data, live.progress, deferredQ, status, tag, sort, dir]);
+
+  const tags = useMemo(() => Array.from(new Set((data?.models ?? []).flatMap((m) => m.tags))).sort(), [data]);
+  const filtering = !!q || status !== 'all' || !!tag;
+  const search = params.toString() ? `?${params.toString()}` : '';
+  const open = (m: ModelSummary) => navigate(`/library/${m.repo_id}${search}`);
+  const rowClick = (e: MouseEvent<HTMLTableRowElement>, m: ModelSummary) => {
+    if ((e.target as HTMLElement).closest('a,button')) return;
+    open(m);
+  };
+  const rowKey = (e: KeyboardEvent<HTMLTableRowElement>, m: ModelSummary) => {
+    if (e.key === 'Enter' && e.target === e.currentTarget) open(m);
+  };
+  const sortHeader = (key: SortKey, label: string, className = '') => (
+    <th scope="col" className={className} aria-sort={sort === key ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+      <button type="button" onClick={() => setSort(key)}>
+        {label}
+        <SortIcon dir={sort === key ? dir : null} />
+      </button>
+    </th>
+  );
+  const failures = data?.recent_failures ?? [];
+
+  return (
+    <div className={`library ${selected ? 'with-inspector' : ''}`}>
+      <section className="library-list" aria-label="Library">
+        <div className="library-head">
+          <div className="page-head">
+            <h1>Library</h1>
+            {data ? (
+              <span className="sum">
+                {plural(data.totals.models, 'model')} · {bytes(data.totals.bytes)}
+                {data.totals.attention ? ` · ${data.totals.attention} need${data.totals.attention === 1 ? 's' : ''} attention` : ''}
+              </span>
+            ) : null}
+          </div>
+          {failures.length ? (
+            <p className="small muted" style={{ marginTop: 6 }}>
+              Recent trouble: {failures[0].repo_id} — {failures[0].message?.split('.')[0]}.{' '}
+              <Link to={`/transfers/${failures[0].job_id}`}>View transfer</Link>
+              {failures.length > 1 ? ` (and ${failures.length - 1} more)` : ''}
+            </p>
+          ) : null}
+        </div>
+        <div className="toolbar" role="search">
+          <div className="search">
+            <SearchIcon />
+            <label className="visually-hidden" htmlFor="lib-search">
+              Search models
+            </label>
+            <input id="lib-search" type="search" placeholder="Search models" value={q} onChange={(e) => setParam('q', e.target.value)} />
+          </div>
+          <label className="visually-hidden" htmlFor="lib-status">
+            Status
+          </label>
+          <select id="lib-status" value={status} onChange={(e) => setParam('status', e.target.value)}>
+            {STATUS_FILTERS.map((f) => (
+              <option key={f.value} value={f.value}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+          <label className="visually-hidden" htmlFor="lib-tag">
+            Tag
+          </label>
+          <select id="lib-tag" value={tag} onChange={(e) => setParam('tag', e.target.value)} disabled={!tags.length}>
+            <option value="">All tags</option>
+            {tags.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+          <label className="visually-hidden sort-select" htmlFor="lib-sort">
+            Sort by
+          </label>
+          <select id="lib-sort" className="sort-select" value={`${sort}:${dir}`} onChange={(e) => {
+            const [s, d] = e.target.value.split(':');
+            const next = new URLSearchParams(params);
+            next.set('sort', s);
+            next.set('dir', d);
+            setParams(next, { replace: true });
+          }}>
+            <option value="name:asc">Name, A to Z</option>
+            <option value="size:desc">Size, largest first</option>
+            <option value="size:asc">Size, smallest first</option>
+            <option value="verified:desc">Verified, newest first</option>
+            <option value="verified:asc">Verified, oldest first</option>
+            <option value="added:desc">Added, newest first</option>
+            <option value="status:asc">Status, trouble first</option>
+          </select>
+          <Link className="btn primary add" to="/add">
+            <PlusIcon /> Add model
+          </Link>
+        </div>
+        {filtering && data ? (
+          <div className="filter-summary" role="status">
+            Showing {models.length} of {data.models.length}.{' '}
+            <button className="linkish" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+              Clear filters
+            </button>
+          </div>
+        ) : null}
+        <div className="table-scroll">
+          {error ? (
+            <div className="page-pad">
+              <ErrorNotice error={error} />
+            </div>
+          ) : !data && loading ? (
+            <p className="page-pad muted" aria-busy="true">
+              Loading the library…
+            </p>
+          ) : data && data.models.length === 0 ? (
+            <div className="empty">
+              <h2>No models yet</h2>
+              <p className="muted">
+                Add a Hugging Face model by its ID or page URL. LLM Ark pins the exact commit, downloads every file, verifies each byte and keeps the copy here
+                even if the original changes or disappears.
+              </p>
+              <div>
+                <Link className="btn primary" to="/add">
+                  <PlusIcon /> Add model
+                </Link>
+              </div>
+            </div>
+          ) : models.length === 0 ? (
+            <div className="empty">
+              <h2>No models match</h2>
+              <p className="muted">Nothing in the library matches these filters.</p>
+              <div>
+                <button className="btn" onClick={() => setParams(new URLSearchParams(), { replace: true })}>
+                  Clear filters
+                </button>
+              </div>
+            </div>
+          ) : (
+            <table className="models">
+              <caption className="visually-hidden">Saved models. Select a model to open its details.</caption>
+              <thead>
+                <tr>
+                  {sortHeader('name', 'Model', 'col-model')}
+                  {sortHeader('revisions', 'Revisions', 'num col-revs')}
+                  {sortHeader('size', 'Size', 'num col-size')}
+                  {sortHeader('status', 'Status', 'col-status')}
+                  {sortHeader('verified', 'Last verified', 'col-verified')}
+                </tr>
+              </thead>
+              <tbody>
+                {models.map((m) => {
+                  const isSel = selected === m.repo_id;
+                  return (
+                    <tr key={m.repo_id} className={isSel ? 'selected' : undefined} onClick={(e) => rowClick(e, m)} onKeyDown={(e) => rowKey(e, m)}>
+                      <td className="col-model">
+                        <Link className="model-link" to={`/library/${m.repo_id}${search}`} aria-current={isSel ? 'true' : undefined} data-repo={m.repo_id}>
+                          {m.name}
+                        </Link>
+                        <div className="owner">{m.owner}</div>
+                      </td>
+                      <td className="num col-revs">{m.revisions}</td>
+                      <td className="num col-size">{m.bytes ? bytes(m.bytes) : '—'}</td>
+                      <td className="col-status">
+                        <StatusLabel model={m} showBar />
+                      </td>
+                      <td className="col-verified">{m.last_verified_at ? ago(m.last_verified_at) : m.revisions ? 'not here yet' : '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
+      <Outlet />
+    </div>
+  );
+}
