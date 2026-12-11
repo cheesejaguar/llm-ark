@@ -49,7 +49,7 @@
 
 ## 5-minute acceptance checklist
 
-1. `scripts/dev-server.sh demo 8276`, then `cd backend && LLM_ARK_DEV=1 LLM_ARK_DEMO=1 LLM_ARK_CONFIG_DIR=../dev-data/demo/config uv run llm-ark setup-code`;
+1. `rm -rf dev-data/demo && scripts/dev-server.sh demo 8276`, then in another shell `cd backend && LLM_ARK_DEV=1 LLM_ARK_DEMO=1 LLM_ARK_CONFIG_DIR=../dev-data/demo/config uv run llm-ark setup-code`;
    open <http://127.0.0.1:8276>, create the admin. Expect a "Demo data" banner and a populated Library.
 2. Click **DeepSeek-R1-Distill-Qwen-14B**: the URL changes, the inspector opens beside the table, the
    strip shows 12 verified / 2 missing / 0 damaged with a date and method; **Show the 2 problem files**
@@ -57,7 +57,7 @@
 3. Type `qwen` in search, sort by Size, open a model, close it: the filter and scroll position remain.
 4. Resize to phone width: list view, bottom tab bar, full-screen inspector with a Back control.
 5. Settings → Appearance → Dark: both themes look intentional.
-6. Stop the demo. `scripts/dev-server.sh real 8275`, create the admin, **Use … as the archive**, then
+6. Stop the demo. `rm -rf dev-data/real && scripts/dev-server.sh real 8275`, get a code the same way (`LLM_ARK_CONFIG_DIR=../dev-data/real/config`, no `LLM_ARK_DEMO`), create the admin, **Use … as the archive**, then
    **Add model** → **Try a 21 MB test model first** → **Look up**: the preview shows a 40-hex commit,
    12 files, "Unknown" license, Public. **Archive** → watch the transfer finish "Saved and verified."
 7. Inspector → **Verify offline** → Transfers shows "Archive intact. 12 files match…".
