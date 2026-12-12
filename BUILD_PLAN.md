@@ -78,6 +78,21 @@ this repository and was exercised; anything unverified says so.
 - [x] Impeccable critique / audit / polish; Taste checklist; before/after (docs/design-review/)
 
 ## Phase 7: Proof
-- [ ] Docker Compose from clean checkout, tiny model archived — BLOCKED: no container runtime on this Mac; native equivalent passed (scripts/smoke-native.sh)
+- [ ] Docker Compose from clean checkout, tiny model archived — not run locally (no container runtime on this Mac); image built and smoke-tested in CI; native equivalent passed (scripts/smoke-native.sh)
 - [x] Offline restore into empty appdata with network disabled, full verify (native, sandbox-exec; Docker variant scripted, not run)
 - [x] README with real screenshot, handoff with acceptance checklist (docs/HANDOFF.md)
+
+## Phase 8: Hierarchy and Discover (requested 2026-12-11)
+- [x] Taxonomy: lab → family → version → release → builds; quantized uploads fold onto their
+      release via Hub `base_model` tags, card front matter, quantizer naming, or the name
+- [x] Manual grouping overrides, mirrored to the archive; offline backfill from disk
+- [x] Library "By lab" view (default) with collapsible groups; inspector lineage and sibling builds
+- [x] Discover: channels (For you, Trending, Most downloaded, New builds of your models, labs),
+      explainable ranking, follows, dismissals, anonymous cached fetches, opt-out
+- [x] Tests: 14 backend, 4 browser; axe on new pages; screenshots
+- [x] Concept seed for the Discover surface (`seed` dealt 3/1/5; lab-channels structure built)
+
+## Phase 9: Publish
+- [x] README with badges, Mermaid diagrams, gallery
+- [x] Pushed to github.com/cheesejaguar/llm-ark (public); tag v0.1.0
+- [x] Image published to ghcr.io/cheesejaguar/llm-ark (0.1.0, 0.1, latest; linux/amd64; public, pulled anonymously)
