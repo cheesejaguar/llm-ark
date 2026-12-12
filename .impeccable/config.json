@@ -29,6 +29,42 @@
         ],
         "createdAt": "2026-12-11T20:08:20.062Z",
         "reason": "Archived concept sketch (10.5px scale labels); the shipped strip scale uses the 12px --t-xs token"
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "design/concepts/concept-a-register.html"
+        ],
+        "createdAt": "2026-12-12T03:23:49.999Z",
+        "reason": "Owner's brief pins 'warm mineral paper and ink'; archived concept sketch kept as design-decision evidence, not shipped"
+      },
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "design/concepts/concept-b-titleblock.html"
+        ],
+        "createdAt": "2026-12-12T03:23:50.014Z",
+        "reason": "Archived, rejected concept sketch kept as design-decision evidence; not shipped (see design/DECISION.md)"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "design/concepts/concept-b-titleblock.html"
+        ],
+        "createdAt": "2026-12-12T03:23:50.025Z",
+        "reason": "Archived, rejected concept sketch kept as design-decision evidence; not shipped (see design/DECISION.md)"
+      },
+      {
+        "rule": "undersized-ui-text",
+        "value": "*",
+        "files": [
+          "design/concepts/concept-b-titleblock.html"
+        ],
+        "createdAt": "2026-12-12T03:23:50.036Z",
+        "reason": "Archived, rejected concept sketch kept as design-decision evidence; not shipped (see design/DECISION.md)"
       }
     ]
   }
