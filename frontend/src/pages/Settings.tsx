@@ -3,8 +3,8 @@ import { api, setCsrf } from '../api';
 import { CopyButton, ErrorNotice, Notice, useAsync, useTitle, useToast } from '../components/ui';
 import { applyTheme, storedTheme, type Theme } from '../theme';
 import { bytes, dateTime } from '../format';
-import { useLive } from '../live';
 import { StorageChecks, type StorageInfo } from './StorageSetup';
+import { Maintenance } from './Maintenance';
 
 interface TokenInfo {
   configured: boolean;
@@ -28,14 +28,13 @@ interface AppSettings {
 
 export function SettingsPage({ storage, onSignedOut }: { storage: StorageInfo | null; onSignedOut: () => void }) {
   useTitle('Settings');
-  const live = useLive();
   const settings = useAsync((signal) => api<AppSettings>('/api/settings', { signal }), []);
-  const fresh = useAsync((signal) => api<StorageInfo>('/api/storage', { signal }), [live.storageTick]);
-  const s = fresh.data ?? storage;
+  const [latestBackup, setLatestBackup] = useState<string | null>(null);
   return (
     <div className="page-pad narrow">
       <h1>Settings</h1>
-      {s ? <StorageSection s={s} /> : null}
+      {storage ? <StorageSection s={storage} latestBackup={latestBackup} onBackup={setLatestBackup} /> : null}
+      {settings.data && !settings.data.demo ? <Maintenance /> : null}
       <TokenSection />
       {settings.data ? <DiscoverSection initial={settings.data.discover_enabled} /> : null}
       <AccountSection user={settings.data?.user} onSignedOut={onSignedOut} />
@@ -45,7 +44,11 @@ export function SettingsPage({ storage, onSignedOut }: { storage: StorageInfo | 
   );
 }
 
-function StorageSection({ s }: { s: StorageInfo }) {
+function StorageSection({ s, latestBackup, onBackup }: {
+  s: StorageInfo;
+  latestBackup: string | null;
+  onBackup: (name: string) => void;
+}) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -55,7 +58,9 @@ function StorageSection({ s }: { s: StorageInfo }) {
     setError(null);
     try {
       const r = await api<{ path: string }>('/api/storage/backup', { method: 'POST' });
-      toast(`Catalog backup written: ${r.path.split('/').pop()}`);
+      const name = r.path.split('/').pop() ?? r.path;
+      onBackup(name);
+      toast(`Catalog backup written to ${name}`);
     } catch (e) {
       setError(e);
     } finally {
@@ -97,10 +102,12 @@ function StorageSection({ s }: { s: StorageInfo }) {
       <div className="stack-sm">
         <h3>Catalog backups</h3>
         <p className="small muted">
-          The library catalog lives in appdata. A consistent copy is written to the archive share daily (<code>.llm-ark/catalog-backups/</code>, last 7 kept). If
-          appdata is lost, the library can also be rebuilt from the snapshots themselves.
+          LLM Ark keeps the last seven catalog backups in <code>.llm-ark/catalog-backups/</code> on the archive share.
+          New backups exclude sign-in data. Create an admin account after restoring one.
         </p>
-        {s.catalog_backups && s.catalog_backups.length ? (
+        {latestBackup ? (
+          <p className="small">Latest backup · {latestBackup}</p>
+        ) : s.catalog_backups && s.catalog_backups.length ? (
           <p className="small">
             Latest: {s.catalog_backups[s.catalog_backups.length - 1].name} · {dateTime(s.catalog_backups[s.catalog_backups.length - 1].at)}
           </p>

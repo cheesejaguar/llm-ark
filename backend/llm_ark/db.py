@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
+
+from .layout import atomic_output, directory_fd
 
 NETWORK_FILESYSTEMS = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "fuse.sshfs", "afpfs", "webdav"}
 
@@ -173,6 +178,11 @@ MIGRATIONS: list[str] = [
         at REAL NOT NULL
     );
     """,
+    # 3: bound history lookups by repository, even with years of verification jobs.
+    """
+    CREATE INDEX jobs_repo_history ON jobs(repo_id, id);
+    CREATE INDEX jobs_archive_history ON jobs(repo_id, id) WHERE kind='archive';
+    """,
 ]
 
 
@@ -284,26 +294,39 @@ class Database:
 
     # backups -------------------------------------------------------------------------
     def backup_to(self, destination: Path) -> Path:
-        """Consistent online backup with the SQLite backup API (never a live file copy)."""
+        """Explicit private backup including login records."""
         destination.parent.mkdir(parents=True, exist_ok=True)
-        tmp = destination.with_name(destination.name + ".partial")
-        if tmp.exists():
-            tmp.unlink()
-        target = sqlite3.connect(str(tmp))
-        try:
-            with self._lock:
-                self._conn.backup(target)
-            target.execute("PRAGMA journal_mode=DELETE")
-            check = target.execute("PRAGMA integrity_check").fetchone()[0]
-            if check != "ok":
-                raise DatabaseError(f"backup integrity check failed: {check}")
-        finally:
-            target.close()
-        with open(tmp, "rb") as handle:
-            os.fsync(handle.fileno())
-        os.replace(tmp, destination)
-        _fsync_dir(destination.parent)
+        with directory_fd(destination.parent) as folder:
+            self.write_backup(folder, destination.name, catalog_only=False)
         return destination
+
+    def write_backup(self, folder: int, name: str, *, catalog_only: bool) -> None:
+        """Snapshot in private appdata. Only copy sanitized bytes to the shared volume."""
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as scratch:
+            local = Path(scratch) / "backup.sqlite3"
+            target = sqlite3.connect(local, isolation_level=None)
+            try:
+                with self._lock:
+                    self._conn.backup(target)
+                target.execute("PRAGMA journal_mode=DELETE")
+                if catalog_only:
+                    target.executescript("""
+                        DELETE FROM sessions;
+                        DELETE FROM users;
+                        DELETE FROM setup_codes;
+                        DELETE FROM rate_limits;
+                        DELETE FROM settings WHERE key IN ('token_info','schedule','schedule_start','alerts','sweep','low_space');
+                        DELETE FROM previews;
+                        DELETE FROM discover_cache;
+                        VACUUM;
+                    """)
+                check = target.execute("PRAGMA integrity_check").fetchone()[0]
+                if check != "ok":
+                    raise DatabaseError(f"backup integrity check failed: {check}")
+            finally:
+                target.close()
+            with atomic_output(folder, name) as output, local.open("rb") as source:
+                shutil.copyfileobj(source, output, length=1024 * 1024)
 
     def close(self) -> None:
         with self._lock:
@@ -325,25 +348,25 @@ def _split_sql(script: str) -> list[str]:
     return statements
 
 
-def _fsync_dir(path: Path) -> None:
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def backup_catalog(db: Database, archive_dir: Path, keep: int) -> Path:
     """Write a dated consistent catalog backup onto the archive share and prune old backups."""
-    folder = archive_dir / ".llm-ark" / "catalog-backups"
+    from .storage import read_identity
+
+    identity = read_identity(archive_dir)
+    if not identity or identity["archive_id"] != db.get_setting("archive_id"):
+        raise DatabaseError("Cannot back up to an unrecognized archive")
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    path = db.backup_to(folder / f"catalog-{stamp}.sqlite3")
-    backups = sorted(folder.glob("catalog-*.sqlite3"))
-    for old in backups[:-keep] if keep > 0 else []:
-        old.unlink(missing_ok=True)
+    name = f"catalog-{stamp}.sqlite3"
+    path = archive_dir / ".llm-ark" / "catalog-backups" / name
+    with directory_fd(archive_dir) as root, directory_fd(Path(".llm-ark"), parent=root) as ctrl:
+        with suppress(FileExistsError):
+            os.mkdir("catalog-backups", mode=0o700, dir_fd=ctrl)
+        with directory_fd(Path("catalog-backups"), parent=ctrl) as folder:
+            db.write_backup(folder, name, catalog_only=True)
+            if not os.path.samestat(os.fstat(folder), path.parent.lstat()):
+                raise DatabaseError("Backup folder moved during the backup")
+            backups = sorted(n for n in os.listdir(folder) if re.fullmatch(r"catalog-[0-9]{8}-[0-9]{6}\.sqlite3", n))
+            for old in backups[:-keep] if keep > 0 else []:
+                with suppress(FileNotFoundError):
+                    os.unlink(old, dir_fd=folder)
     return path

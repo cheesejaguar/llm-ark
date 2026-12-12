@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Cookie, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,15 +10,21 @@ export const APP = 'http://127.0.0.1:8791';
 export const DEMO = 'http://127.0.0.1:8792';
 export const DEMO1000 = 'http://127.0.0.1:8793';
 export const HUB = 'http://127.0.0.1:8790';
-export const SHOTS = path.resolve(here, '../../docs/screenshots');
+export const SHOTS = process.env.E2E_SHOTS ?? path.resolve(here, '../../docs/screenshots');
 export const PASSWORD = 'e2e passphrase for the keeper';
 
 export function setupCode(name: 'app' | 'demo' | 'demo1000') {
   return fs.readFileSync(path.join(STACK, `${name}.code`), 'utf8').trim();
 }
 
+// Keep one signed-in session per test service in the worker. A fresh context per
+// scenario still isolates local storage without exhausting the IP login budget.
+const sessions = new Map<string, Cookie[]>();
+
 /** Signs in, creating the admin with the stack's setup-code file on first visit. */
 export async function signIn(page: Page, base: string, name: 'app' | 'demo' | 'demo1000') {
+  const cookies = sessions.get(base);
+  if (cookies) await page.context().addCookies(cookies);
   await page.goto(base + '/');
   const heading = page.getByRole('heading', { level: 1 });
   await expect(heading).toBeVisible();
@@ -35,6 +41,7 @@ export async function signIn(page: Page, base: string, name: 'app' | 'demo' | 'd
     await page.getByRole('button', { name: 'Sign in' }).click();
   }
   await expect(page.getByRole('heading', { level: 1 })).not.toHaveText(/Sign in|Create the admin/);
+  sessions.set(base, await page.context().cookies(base));
 }
 
 export async function setTheme(page: Page, theme: 'light' | 'dark') {

@@ -114,14 +114,19 @@ def channel_fetches(db: Database, channel: str) -> list[Fetch]:
 def kept_releases(db: Database) -> list[str]:
     from .catalog import taxonomy_of
 
-    rows = db.query("SELECT m.* FROM models m WHERE EXISTS (SELECT 1 FROM snapshots s WHERE s.model_id = m.id "
+    rows = db.query("SELECT m.* FROM models m WHERE m.private=0 AND EXISTS (SELECT 1 FROM snapshots s WHERE s.model_id = m.id "
                     "AND s.state = 'complete') ORDER BY m.added_at DESC")
-    seen: list[str] = []
+    private = {r["repo_id"].casefold() for r in db.query("SELECT repo_id FROM models WHERE private=1")}
+    seen: dict[str, None] = {}
     for row in rows:
         rid = taxonomy_of(row)["release_id"]
-        if rid not in seen:
-            seen.append(rid)
-    return seen
+        try:
+            validate_repo_id(rid)
+        except LayoutError:
+            continue
+        if rid.casefold() not in private:
+            seen[rid] = None
+    return list(seen)
 
 
 def follows(db: Database) -> list[str]:
@@ -218,12 +223,14 @@ class Discover:
         fetches = channel_fetches(self.db, channel)
         lists, times = {}, []
         stale = []
+        expired_any = False
         for f in fetches:
             items, at = self.cached(f.key)
             lists[f.key] = items or []
             if at:
                 times.append(at)
             expired = at is None or time.time() - at > TTL
+            expired_any |= expired
             backing_off = time.time() - self._failed_at.get(f.key, 0) < 60
             if force or (expired and not backing_off):
                 stale.append(f)
@@ -231,8 +238,6 @@ class Discover:
             self.refresh(stale)
         with self._lock:
             refreshing = any(f.key in self._refreshing for f in fetches)
-        expired_any = any(self.cached(f.key)[1] is None or time.time() - (self.cached(f.key)[1] or 0) > TTL
-                          for f in fetches)
         return {"lists": lists, "fetched_at": min(times) if times else None,
                 "stale": expired_any, "refreshing": refreshing, "error": self.last_error}
 

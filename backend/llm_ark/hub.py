@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import os
 import re
-import stat
 import time
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .layout import LayoutError, validate_commit, validate_repo_id, validate_revision
+from .layout import LayoutError, validate_commit, validate_repo_id, validate_revision, write_atomic
 from .redact import forget_secret, redact, register_secret
 
 HUB_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
@@ -49,14 +48,18 @@ def parse_model_input(text: str, revision: str | None = None) -> ParsedInput:
         raise HubError("invalid_input", "That input is too long to be a model ID or URL.")
     url_revision = None
     if "://" in raw or raw.startswith(("huggingface.co/", "hf.co/", "www.huggingface.co/")):
-        parsed = urlparse(raw if "://" in raw else "https://" + raw)
+        try:
+            parsed = urlparse(raw if "://" in raw else "https://" + raw)
+            port = parsed.port
+        except ValueError as exc:
+            raise HubError("unsupported_url", "That URL is not a valid Hugging Face model page.") from exc
         if parsed.scheme not in {"https", "http"} or (parsed.hostname or "").lower() not in HUB_HOSTS:
             raise HubError(
                 "unsupported_url",
                 "Only huggingface.co model pages are supported.",
                 hint="Paste the model's page URL or its ID, like owner/name.",
             )
-        if parsed.username or parsed.password or parsed.port:
+        if parsed.username is not None or parsed.password is not None or port is not None:
             raise HubError("unsupported_url", "That URL is not a plain Hugging Face model page.")
         parts = [unquote(p) for p in parsed.path.split("/") if p]
         if not parts:
@@ -115,15 +118,7 @@ def read_token(settings) -> str | None:
 def save_token(settings, token: str) -> None:
     settings.secrets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(settings.secrets_dir, 0o700)
-    path = settings.saved_token_path
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
-    try:
-        os.write(fd, token.encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+    write_atomic(settings.saved_token_path, token.encode("utf-8"), mode=0o600)
     register_secret(token)
 
 
@@ -164,8 +159,12 @@ def check_token(token: str) -> dict:
             "This token can write to your Hugging Face account. LLM Ark only reads; create a read-only or "
             "fine-grained read token instead.",
         )
+    if role not in ("read", "fineGrained"):
+        raise HubError("unknown_token_role", "Could not confirm read-only access. Create a read-only token.")
     if role == "fineGrained":
-        scoped = access.get("fineGrained") or {}
+        scoped = access.get("fineGrained")
+        if not isinstance(scoped, dict) or not ("global" in scoped or "scoped" in scoped):
+            raise HubError("unknown_token_role", "Could not confirm this token’s permissions.")
         perms = set()
         for entry in scoped.get("scoped") or []:
             perms.update(entry.get("permissions") or [])
@@ -373,11 +372,17 @@ def build_plan(info, repo_id: str, requested: str) -> dict:
         raise HubError("empty_repo", "This repository has no files at that revision.", 422)
     from model_mirror.payload import UnsafePayloadError, validate_payload_path
 
+    seen = set()
     for f in files:
         try:
+            if not isinstance(f["path"], str) or f["path"] == "." or f["path"] in seen:
+                raise UnsafePayloadError("Invalid or duplicate path")
             validate_payload_path(f["path"])
+            seen.add(f["path"])
         except UnsafePayloadError as exc:
             raise HubError("unsafe_repo", f"The repository contains a file path LLM Ark will not write: {f['path']!r}", 422) from exc
+    if any(f["size"] < 0 for f in files) or sum(f["size"] for f in files) >= 2**63:
+        raise HubError("incomplete_metadata", "Hugging Face returned invalid file sizes.", 502)
     last_modified = getattr(info, "last_modified", None) or getattr(info, "lastModified", None)
     gated = getattr(info, "gated", False)
     return {

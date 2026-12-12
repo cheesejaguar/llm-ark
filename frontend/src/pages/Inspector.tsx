@@ -7,6 +7,7 @@ import { StatusLabel } from '../components/Status';
 import { CopyButton, Dialog, ErrorNotice, Notice, ProgressBar, useAsync, useTitle, useToast } from '../components/ui';
 import { ago, bytes, dateTime, duration, plural, rate, shortHash } from '../format';
 import { useLive } from '../live';
+import { UseModel } from './UseModel';
 import { buildLabel } from './LibraryGroups';
 
 const SafeMarkdown = lazy(() => import('../components/SafeMarkdown').then((m) => ({ default: m.SafeMarkdown })));
@@ -20,7 +21,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'card', label: 'Model card' },
 ];
 
-export function Inspector() {
+export function Inspector({ canExport }: { canExport: boolean }) {
   const { owner = '', name = '' } = useParams();
   const repoId = `${owner}/${name}`;
   const [params] = useSearchParams();
@@ -32,11 +33,18 @@ export function Inspector() {
   const detail = useAsync((signal) => api<ModelDetail>(`/api/models/${repoId}`, { signal }), [repoId, live.libraryTick, refresh]);
   const d = detail.data;
   const revParam = params.get('rev');
-  const snap: Snapshot | undefined = d?.snapshots.find((s) => s.commit === revParam) ?? d?.snapshots.find((s) => s.state === 'complete') ?? d?.snapshots[0];
-  const files = useAsync<{ files: FileRow[]; verified_at: number | null; method: string | null; origin?: string } | null>(
-    (signal) => (snap ? api(`/api/models/${repoId}/snapshots/${snap.commit}/files`, { signal }) : Promise.resolve(null)),
-    [repoId, snap?.commit, snap?.verified_at, snap?.verify_result],
+  const snap = revParam
+    ? d?.snapshots.find((s) => s.commit === revParam)
+    : d?.snapshots.find((s) => s.state === 'complete') ?? d?.snapshots[0];
+  const fileRequest = useAsync(
+    async (signal) => {
+      if (snap?.state !== 'complete') return null;
+      const result = await api<{ files: FileRow[] }>(`/api/models/${repoId}/snapshots/${snap.commit}/files`, { signal });
+      return { commit: snap.commit, files: result.files };
+    },
+    [repoId, snap?.commit, snap?.state, snap?.verified_at, snap?.verify_result, snap?.verify_origin, live.storageTick],
   );
+  const files = fileRequest.data?.commit === snap?.commit && !fileRequest.error ? fileRequest.data?.files ?? null : null;
   const heading = useRef<HTMLHeadingElement>(null);
   useTitle(name);
   useEffect(() => {
@@ -46,6 +54,7 @@ export function Inspector() {
   const listParams = new URLSearchParams(params);
   listParams.delete('tab');
   listParams.delete('rev');
+  listParams.delete('problems');
   const listSearch = listParams.toString() ? `?${listParams}` : '';
   const close = () => {
     navigate(`/library${listSearch}`);
@@ -110,11 +119,16 @@ export function Inspector() {
                 </Link>
               ))}
             </nav>
-            {tab === 'overview' ? <Overview d={d} snap={snap} files={files.data?.files ?? null} filesError={files.error} onChanged={() => setRefresh((n) => n + 1)} tabHref={tabHref} /> : null}
-            {tab === 'files' ? <FilesTab snap={snap} files={files.data?.files ?? null} error={files.error} /> : null}
+            {revParam && !snap && tab !== 'revisions' ? (
+              <Notice tone="warn" title="This revision is no longer in the library.">
+                <Link to={tabHref('revisions')}>View saved and quarantined revisions</Link>
+              </Notice>
+            ) : null}
+            {tab === 'overview' && (!revParam || snap) ? <Overview canExport={canExport} d={d} snap={snap} files={files} filesError={fileRequest.error} onChanged={() => setRefresh((n) => n + 1)} tabHref={tabHref} /> : null}
+            {tab === 'files' ? <FilesTab snap={snap} files={files} error={fileRequest.error} /> : null}
             {tab === 'revisions' ? <RevisionsTab d={d} onChanged={() => setRefresh((n) => n + 1)} /> : null}
             {tab === 'provenance' ? <ProvenanceTab d={d} snap={snap} /> : null}
-            {tab === 'card' ? <CardTab repoId={repoId} snap={snap} /> : null}
+            {tab === 'card' ? <CardTab key={snap?.commit} repoId={repoId} snap={snap} /> : null}
           </>
         )}
       </div>
@@ -179,22 +193,24 @@ function finding(d: ModelDetail, snap?: Snapshot, offline = false) {
         The catalog lists this revision, but its folder is not on the archive share. Nothing was deleted by LLM Ark; check the share, or restore from a backup.
       </Notice>
     );
+  if (snap.verify_origin !== 'local' || !snap.verified_at)
+    return (
+      <Notice tone="warn" title="Not verified on this server yet.">
+        Run Verify offline to check every file against the saved hashes. No internet connection is needed.
+      </Notice>
+    );
   const c = snap.verify_counts;
   if (snap.verify_result === 'missing' || snap.verify_result === 'damaged') {
     const parts = [c.missing ? plural(c.missing, 'missing file') : null, c.damaged ? plural(c.damaged, 'damaged file') : null].filter(Boolean);
     return (
       <Notice tone="bad" title={`Verification found ${parts.join(' and ')}.`}>
-        The other {plural(c.verified ?? 0, 'file')} match their recorded hashes. Repair downloads only the affected files of this same commit, checks them, and swaps
-        them in; the copy you have now stays put until the repaired one verifies.
+        The other {plural(c.verified ?? 0, 'file')} match their recorded hashes. {snap.local_only
+          ? 'Use the original collection or a backup to recover the affected files.'
+          : 'Repair downloads the affected files for this commit and checks them before replacing the saved copy.'}
       </Notice>
     );
   }
-  if (snap.verify_origin !== 'local' || !snap.verified_at)
-    return (
-      <Notice tone="warn" title="Not verified on this server yet.">
-        This revision was imported from the archive’s own manifests. Run Verify offline to rehash its files here; it needs no internet access.
-      </Notice>
-    );
+  if (snap.local_only) return <Notice tone="ok" title="Local file hashes match.">This is a local import. Repository completeness is unknown.</Notice>;
   if (d.upstream?.state === 'gone')
     return (
       <Notice tone="ok" title="Archive intact. Gone from Hugging Face.">
@@ -211,14 +227,14 @@ function finding(d: ModelDetail, snap?: Snapshot, offline = false) {
   return null;
 }
 
-function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: ModelDetail; snap?: Snapshot; files: FileRow[] | null; filesError: unknown; onChanged: () => void; tabHref: (t: Tab) => string }) {
+function Overview({ d, snap, files, filesError, onChanged, tabHref, canExport }: { canExport: boolean; d: ModelDetail; snap?: Snapshot; files: FileRow[] | null; filesError: unknown; onChanged: () => void; tabHref: (t: Tab) => string }) {
   const job = useJob();
   const live = useLive();
   const active = d.progress && (d.progress.state === 'running' || d.progress.state === 'queued') ? d.progress : null;
   const lp = active?.job_id ? live.progress[active.job_id] : undefined;
   const done = lp?.bytes_done ?? active?.bytes_done ?? 0;
   const total = lp?.bytes_total ?? active?.bytes_total ?? 0;
-  const problems = snap ? (snap.verify_counts.missing ?? 0) + (snap.verify_counts.damaged ?? 0) : 0;
+  const problems = snap?.verify_origin === 'local' ? (snap.verify_counts.missing ?? 0) + (snap.verify_counts.damaged ?? 0) : 0;
   const offline = filesError instanceof ApiError && filesError.code === 'storage_unavailable';
   const startJob = (kind: string) =>
     job.run(kind, async () => {
@@ -259,9 +275,9 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
       {snap && files ? <IntegrityStrip files={files} checkedLabel={checkedLabel} filesHref={tabHref('files') + (problems ? '&problems=1' : '')} /> : null}
       {filesError && !offline ? <ErrorNotice error={filesError} /> : null}
       <ErrorNotice error={job.error} />
-      {snap ? (
+      {snap?.state === 'complete' ? (
         <div className="actions">
-          {problems ? (
+          {problems && !snap.local_only ? (
             <button className="btn primary" onClick={() => startJob('repair')} disabled={!!job.busy || !!active}>
               {job.busy === 'repair' ? 'Starting…' : `Repair ${plural(problems, 'file')}`}
             </button>
@@ -269,11 +285,11 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
           <button className={`btn ${problems ? '' : 'primary'}`} onClick={() => startJob('verify')} disabled={!!job.busy || !!active}>
             {job.busy === 'verify' ? 'Queuing…' : 'Verify offline'}
           </button>
-          <button className="btn" onClick={checkUpstream} disabled={!!job.busy}>
+          {!snap.local_only ? <button className="btn" onClick={checkUpstream} disabled={!!job.busy}>
             {job.busy === 'check' ? 'Checking…' : 'Check for new revision'}
-          </button>
-          {d.upstream?.state === 'newer' ? (
-            <Link className="btn" to={`/add?repo=${encodeURIComponent(d.repo_id)}`}>
+          </button> : null}
+          {!snap.local_only && d.upstream?.state === 'newer' && d.upstream.commit ? (
+            <Link className="btn" to={`/add?repo=${encodeURIComponent(d.repo_id)}&revision=${encodeURIComponent(d.upstream.commit)}`}>
               Archive new revision
             </Link>
           ) : null}
@@ -285,12 +301,14 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
           </Link>
         </div>
       ) : null}
+      {snap && files && snap.verify_origin === 'local' && snap.verify_result === 'intact' && !offline ?
+        <UseModel key={snap.commit} repo={d.repo_id} snap={snap} files={files} canExport={canExport} busy={!!active} /> : null}
       {snap ? (
         <dl className="facts">
-          <dt>Saved revision</dt>
+          <dt>{snap.local_only ? 'Local file set' : 'Saved revision'}</dt>
           <dd>
             <code title={snap.commit}>{shortHash(snap.commit)}</code>
-            {snap.requested_ref && snap.requested_ref !== snap.commit ? <> from <code>{snap.requested_ref}</code></> : null} <CopyButton value={snap.commit} label="Copy full hash" />
+            {!snap.local_only && snap.requested_ref && snap.requested_ref !== snap.commit ? <> from <code>{snap.requested_ref}</code></> : null} <CopyButton value={snap.commit} label="Copy full hash" />
           </dd>
           <dt>Size</dt>
           <dd>
@@ -302,8 +320,8 @@ function Overview({ d, snap, files, filesError, onChanged, tabHref }: { d: Model
           <dd>
             {snap.verified_at ? `${dateTime(snap.verified_at)} · ${snap.verify_origin === 'local' ? 'full rehash on this server' : 'recorded in the archive, not on this server'}` : 'Never on this server'}
           </dd>
-          <dt>Hugging Face</dt>
-          <dd>{d.upstream?.checked_at ? `${d.upstream.message ?? d.upstream.state} Checked ${ago(d.upstream.checked_at)}.` : 'Not checked yet.'}</dd>
+          <dt>{snap.local_only ? 'Source' : 'Hugging Face'}</dt>
+          <dd>{snap.local_only ? 'Local collection' : d.upstream?.checked_at ? `${d.upstream.message ?? d.upstream.state} Checked ${ago(d.upstream.checked_at)}.` : 'Not checked yet.'}</dd>
           <dt>Local path</dt>
           <dd>
             <PathText value={snap.payload_path} /> <CopyButton value={snap.payload_path} label="Copy path" />
@@ -339,10 +357,11 @@ function FilesTab({ snap, files, error }: { snap?: Snapshot; files: FileRow[] | 
   const [params, setParams] = useSearchParams();
   const onlyProblems = params.get('problems') === '1';
   if (!snap) return <p className="muted">No saved revision.</p>;
+  if (snap.state !== 'complete') return <p className="muted">The snapshot folder is missing.</p>;
   if (error) return <ErrorNotice error={error} />;
   if (!files) return <p className="muted">Loading files…</p>;
   const problems = files.filter((f) => f.status !== 'verified' && f.status !== 'unchecked');
-  const shown = onlyProblems ? problems : files;
+  const shown = onlyProblems && problems.length ? problems : files;
   return (
     <div className="stack">
       <div className="row small">
@@ -425,18 +444,18 @@ function RevisionsTab({ d, onChanged }: { d: ModelDetail; onChanged: () => void 
   return (
     <div className="stack">
       <div className="actions">
-        <Link className="btn" to={`/add?repo=${encodeURIComponent(d.repo_id)}`}>
-          Archive new revision
+        <Link className="btn" to={d.local_only ? "/add?source=local" : `/add?repo=${encodeURIComponent(d.repo_id)}`}>
+          {d.local_only ? 'Import local files' : 'Archive new revision'}
         </Link>
       </div>
-      <p className="small muted">Each revision is a separate, complete snapshot. Archiving a new one never changes an older one.</p>
+      <p className="small muted">Each saved revision is independent. Local imports cover only the files collected.</p>
       <ErrorNotice error={job.error} />
       <div className="revlist">
         {d.snapshots.map((s) => (
           <div className="revrow" key={s.commit}>
             <div>
               <code>{shortHash(s.commit)}</code>
-              {s.requested_ref && s.requested_ref !== s.commit ? <span className="muted"> · {s.requested_ref}</span> : null}
+              {!s.local_only && s.requested_ref && s.requested_ref !== s.commit ? <span className="muted"> · {s.requested_ref}</span> : null}
               <span className="muted"> · saved {dateTime(s.published_at)}</span>
             </div>
             <div className="num">{bytes(s.bytes)}</div>
@@ -548,6 +567,13 @@ function RevisionsTab({ d, onChanged }: { d: ModelDetail; onChanged: () => void 
 
 function ProvenanceTab({ d, snap }: { d: ModelDetail; snap?: Snapshot }) {
   if (!snap) return <p className="muted">No saved revision.</p>;
+  if (snap.local_only) return <div className="stack">
+    <h3>Local collection</h3>
+    <p>The manifest records hashes of the imported files. This file set has no verified upstream commit.</p>
+    <PathText value={snap.payload_path} />
+    <CopyButton value={snap.payload_path} label="Copy path" />
+    <GroupingEditor d={d} />
+  </div>;
   const runtimePath = snap.payload_path;
   return (
     <div className="stack">
@@ -570,7 +596,9 @@ function ProvenanceTab({ d, snap }: { d: ModelDetail; snap?: Snapshot }) {
         <dd>At download time, every file’s size and the Hub’s own hash (LFS SHA-256 or git blob ID) for this commit.</dd>
         <dt>Checked locally</dt>
         <dd>
-          {snap.verified_at ? `${dateTime(snap.verified_at)}: every byte read back from disk and hashed (SHA-256 and git blob ID).` : 'Not yet on this server.'}
+          {snap.verify_origin === 'local' && snap.verified_at
+            ? `${dateTime(snap.verified_at)} · ${snap.verify_counts.verified ?? 0} of ${snap.files} files verified`
+            : 'Not yet on this server.'}
         </dd>
         <dt>Manifest</dt>
         <dd>

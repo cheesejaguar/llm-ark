@@ -27,6 +27,7 @@ class ExpectedFile:
     sha256: str | None = None  # LLM Ark local record
     hub_lfs_sha256: str | None = None
     hub_blob_id: str | None = None
+    git_blob_sha1: str | None = None
 
 
 @dataclass
@@ -121,12 +122,7 @@ def hash_file(
     finally:
         os.close(fd)
     if read != size_hint:
-        # The blob header assumed size_hint; recompute so the value is still a correct git blob id.
-        blob = hashlib.sha1(usedforsecurity=False)
-        blob.update(f"blob {read}\0".encode("ascii"))
-        with open(path, "rb") as handle:
-            while chunk := handle.read(CHUNK):
-                blob.update(chunk)
+        raise OSError("File size changed during verification")
     return sha.hexdigest(), blob.hexdigest(), read
 
 
@@ -173,6 +169,8 @@ def verify_files(
             reasons.append("SHA-256 differs from the Hub's LFS hash")
         if item.hub_blob_id and not item.hub_lfs_sha256 and blob_id != item.hub_blob_id:
             reasons.append("git blob hash differs from the Hub's")
+        if item.git_blob_sha1 and blob_id != item.git_blob_sha1:
+            reasons.append("git blob hash differs from the archived record")
         if item.sha256 and sha256 != item.sha256:
             reasons.append("SHA-256 differs from the archived record")
         if not (item.hub_lfs_sha256 or item.hub_blob_id or item.sha256):

@@ -1,0 +1,18 @@
+# Optional overlay. Map dedicated folders explicitly. No implicit creation of misspelled paths.
+services:
+  llm-ark:
+    environment:
+      LLM_ARK_IMPORT_DIR: /import
+      LLM_ARK_EXPORT_DIR: /export
+    volumes:
+      - type: bind
+        source: ${LLM_ARK_IMPORT:?Choose the read-only folder to scan}
+        target: /import
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LLM_ARK_EXPORT:?Choose a separate export folder}
+        target: /export
+        bind:
+          create_host_path: false

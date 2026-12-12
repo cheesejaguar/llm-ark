@@ -80,7 +80,7 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
   const [recheckBusy, setRecheckBusy] = useState(false);
   const s = storage.data;
   const needsSetup = s && !s.expected_id && s.state !== 'ready';
-  const activeTransfers = library.data?.models.filter((m) => m.progress && (m.progress.state === 'running' || m.progress.state === 'queued')).length ?? 0;
+  const activeTransfers = library.data?.totals.active_jobs ?? 0;
   const problem = s && s.expected_id && s.state !== 'ready' ? s : null;
 
   const recheck = async () => {
@@ -164,12 +164,12 @@ function Shell({ demo, onSignedOut }: { demo: boolean; onSignedOut: () => void }
             <Routes>
               <Route path="/" element={<Navigate to="/library" replace />} />
               <Route path="/library" element={<Library data={library.data} error={library.error} loading={library.loading} />}>
-                <Route path=":owner/:name" element={<Inspector />} />
+                <Route path=":owner/:name" element={<Inspector key={location.pathname} canExport={!!storage.data?.export?.available} />} />
               </Route>
-              <Route path="/add" element={<AddModel storage={s} />} />
+              <Route path="/add" element={<AddModel key={location.search} storage={s} />} />
               <Route path="/discover" element={<Discover />} />
               <Route path="/transfers" element={<Transfers />} />
-              <Route path="/transfers/:id" element={<TransferDetail />} />
+              <Route path="/transfers/:id" element={<TransferDetail key={location.pathname} />} />
               <Route path="/settings" element={<SettingsPage storage={s} onSignedOut={onSignedOut} />} />
               <Route path="*" element={<Navigate to="/library" replace />} />
             </Routes>

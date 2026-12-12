@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CommunityApplications>
+  <Profile>LLM Ark preserves AI models on your own Unraid shares. Save complete Hugging Face revisions, import local weights and check your collection offline. See the project page for installation and recovery instructions. Report issues at https://github.com/cheesejaguar/llm-ark/issues.</Profile>
+  <Icon>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/unraid/icon.png</Icon>
+  <WebPage>https://github.com/cheesejaguar/llm-ark</WebPage>
+</CommunityApplications>

@@ -234,3 +234,31 @@ def test_job_log_is_capped_and_redacted(ready_ark, toy_repo):
     rows = ready_ark.state.db.one("SELECT COUNT(*) n FROM job_log WHERE job_id=?", (job["id"],))["n"]
     assert rows <= sup.settings.job_log_lines + 1
     assert all("hf_xxxx" not in line["message"] for line in lines)
+
+
+def test_canceled_queued_job_cannot_be_claimed(ready_ark, toy_repo):
+    sup = ready_ark.state.supervisor
+    sup.stop()
+    preview = ready_ark.resolve("acme/toy-llm")
+    job = ready_ark.confirm(preview["preview_id"])["job"]
+    stale = sup._next_job(sup.storage(refresh=True))
+    sup.cancel(job["id"])
+    sup._run(stale)
+    assert ready_ark.get(f"/api/jobs/{job['id']}").json()["state"] == "canceled"
+
+
+def test_orderly_shutdown_resumes_instead_of_canceling(make_ark, big_repo, hub):
+    ark = make_ark()
+    ark.setup_admin()
+    ark.enroll()
+    hub.throttle_bps = 300_000
+    pending = ark.confirm(ark.resolve("acme/big-llm")["preview_id"])["job"]
+    ark.wait_job(pending["id"], states=("running",))
+    ark.state.supervisor.stop()
+    assert ark.get(f"/api/jobs/{pending['id']}").json()["state"] == "queued"
+    hub.throttle_bps = None
+    ark.client.__exit__(None, None, None)
+    restarted = make_ark()
+    r = restarted.post("/api/auth/login", json={"username": "keeper", "password": "correct horse battery"})
+    restarted.csrf = r.json()["csrf_token"]
+    assert restarted.wait_job(pending["id"])["state"] == "succeeded"

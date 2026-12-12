@@ -87,7 +87,7 @@ function JobList({ jobs, title }: { jobs: Job[]; title: string }) {
                   {j.repo_id}
                 </Link>
                 <div className="job-meta">
-                  {KIND[j.kind]}
+                  {j.requested_ref === ':local:' ? 'Local import' : KIND[j.kind]}
                   {j.commit_sha ? <> · <code>{shortHash(j.commit_sha)}</code></> : null} · {jobLine(j, p?.bytes_done, p?.bytes_total, p?.rate_bps, p?.eta_seconds)}
                 </div>
               </div>
@@ -129,7 +129,7 @@ export function TransferDetail() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
-  useTitle(j ? `${KIND[j.kind]}: ${j.repo_id}` : 'Transfer');
+  useTitle(j ? `${j.requested_ref === ':local:' ? 'Local import' : KIND[j.kind]}: ${j.repo_id}` : 'Transfer');
   const act = async (key: string, path: string, message: string) => {
     setBusy(key);
     setError(null);
@@ -143,7 +143,8 @@ export function TransferDetail() {
       setBusy(null);
     }
   };
-  const p = j ? live.progress[j.id] : undefined;
+  const p = j?.state === 'running' ? live.progress[j.id] : undefined;
+  const libraryPath = j ? `/library/${j.repo_id}${j.commit_sha ? `?rev=${j.commit_sha}` : ''}` : '/library';
   const total = p?.bytes_total ?? j?.bytes_total ?? 0;
   const done = p?.bytes_done ?? j?.bytes_done ?? 0;
   const fileList = files.data?.files ?? [];
@@ -161,9 +162,9 @@ export function TransferDetail() {
           <div className="stack-sm">
             <h1 style={{ overflowWrap: 'anywhere' }}>{j.repo_id}</h1>
             <p className="muted small">
-              {KIND[j.kind]}
+              {j.requested_ref === ':local:' ? 'Local import' : KIND[j.kind]}
               {j.commit_sha ? <> of <code>{j.commit_sha}</code></> : null}
-              {j.requested_ref && j.requested_ref !== j.commit_sha ? <> from <code>{j.requested_ref}</code></> : null} · queued {dateTime(j.created_at)}
+              {j.requested_ref && j.requested_ref !== ':local:' && j.requested_ref !== j.commit_sha ? <> from <code>{j.requested_ref}</code></> : null} · queued {dateTime(j.created_at)}
               {j.attempts ? ` · attempt ${j.attempts + 1}` : ''}
             </p>
           </div>
@@ -172,7 +173,7 @@ export function TransferDetail() {
               <span>{jobLine(j, p?.bytes_done, p?.bytes_total, p?.rate_bps, p?.eta_seconds)}</span>
             </div>
             {j.state === 'running' && total ? <ProgressBar value={done} max={total} label="Transfer progress" /> : null}
-            {running && j.kind === 'archive' ? (
+            {running && j.kind === 'archive' && j.requested_ref !== ':local:' ? (
               <p className="small muted">Stop keeps the downloaded data in staging, so Retry download resumes. Closing the browser does not stop the transfer.</p>
             ) : null}
           </div>
@@ -181,13 +182,18 @@ export function TransferDetail() {
               {j.error_message?.split('. ').slice(1).join('. ')}
             </Notice>
           ) : null}
-          {j.state === 'succeeded' && j.kind === 'verify' && j.result ? <VerifyResult result={j.result as never} repoId={j.repo_id} /> : null}
+          {j.state === 'succeeded' && j.kind === 'verify' && j.result ? <VerifyResult result={j.result as never} libraryPath={libraryPath} /> : null}
           {j.state === 'succeeded' && j.kind !== 'verify' ? (
             <Notice tone="ok" title={j.kind === 'archive' ? 'Saved and verified.' : j.kind === 'repair' ? 'Repaired and verified.' : 'Exported and verified.'}>
               {j.kind === 'archive' || j.kind === 'repair' ? (
-                <Link to={`/library/${j.repo_id}`}>Open in library</Link>
+                <>
+                  {j.requested_ref === ':local:' ? <p>Local file hashes match. Repository completeness is unknown.</p> : null}
+                  {Number(j.result?.cloned_bytes) > 0 ? <p>{bytes(Number(j.result?.cloned_bytes))} shared by copy-on-write.</p> : null}
+                  {Number(j.result?.copied_bytes) > 0 ? <p>{bytes(Number(j.result?.copied_bytes))} copied into staging.</p> : null}
+                  <Link to={libraryPath}>Open in library</Link>
+                </>
               ) : (
-                <span>Copied to the export folder and rehashed there.</span>
+                <span>Copied to <code>{String(j.result?.export_name ?? 'the export folder')}</code> and rehashed there.</span>
               )}
             </Notice>
           ) : null}
@@ -209,7 +215,7 @@ export function TransferDetail() {
               </button>
             ) : null}
             {j.state === 'succeeded' ? (
-              <button className="btn" onClick={() => navigate(`/library/${j.repo_id}`)}>
+              <button className="btn" onClick={() => navigate(libraryPath)}>
                 Open in library
               </button>
             ) : null}
@@ -279,18 +285,18 @@ export function TransferDetail() {
   );
 }
 
-function VerifyResult({ result, repoId }: { result: { verify: { ok: boolean; verified: number; missing: number; damaged: number; bytes_hashed: number } }; repoId: string }) {
+function VerifyResult({ result, libraryPath }: { result: { verify: { ok: boolean; verified: number; missing: number; damaged: number; bytes_hashed: number } }; libraryPath: string }) {
   const v = result.verify;
   if (v.ok)
     return (
       <Notice tone="ok" title={`Archive intact. ${plural(v.verified, 'file')} match their recorded hashes.`}>
-        {bytes(v.bytes_hashed)} read and rehashed. <Link to={`/library/${repoId}`}>Open in library</Link>
+        {bytes(v.bytes_hashed)} read and rehashed. <Link to={libraryPath}>Open in library</Link>
       </Notice>
     );
   const parts = [v.missing ? plural(v.missing, 'missing file') : null, v.damaged ? plural(v.damaged, 'damaged file') : null].filter(Boolean);
   return (
     <Notice tone="bad" title={`Verification found ${parts.join(' and ')}.`}>
-      {plural(v.verified, 'other file')} match. <Link to={`/library/${repoId}?tab=files&problems=1`}>Show the problem files</Link>
+      {plural(v.verified, 'other file')} match. <Link to={`${libraryPath}&tab=files&problems=1`}>Show the problem files</Link>
     </Notice>
   );
 }

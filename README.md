@@ -18,7 +18,7 @@ A self-hosted seed vault for Hugging Face models, built for Unraid.</p>
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-3776ab?logo=python&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-SQLite-009688?logo=fastapi&logoColor=white">
   <img alt="React 19 + TypeScript" src="https://img.shields.io/badge/React_19-TypeScript-3178c6?logo=react&logoColor=white">
-  <img alt="Tests: 87 backend, 21 browser" src="https://img.shields.io/badge/tests-87_backend_%C2%B7_21_browser-2f6a55">
+  <img alt="Tests: 129 backend, 23 browser" src="https://img.shields.io/badge/tests-129_backend_%C2%B7_23_browser-2f6a55">
   <img alt="WCAG 2.2 AA (axe clean)" src="https://img.shields.io/badge/a11y-WCAG_2.2_AA-474842">
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-474842">
 </p>
@@ -48,13 +48,27 @@ works straight from disk.
 | 🩹 **Repair without risk** | Missing or damaged files are fetched again for the same commit into a side copy; the copy you have only moves once the repaired one verifies. |
 | 🧯 **Undoable removal** | Removing a revision moves it to quarantine on the same share. Permanent purge is a separate, typed confirmation. |
 | 🧱 **Survives crashes and lost appdata** | Interrupted downloads resume. The library can be rebuilt from the archive alone, offline. |
-| 🔒 **Locked down** | Login on every request, one-time setup code, Argon2id, CSRF and Origin checks, Hub-only outbound traffic, non-root read-only container. |
+| 🔒 **Locked down** | Admin sign-in, one-time setup code, Argon2id, CSRF and origin checks, read-only Hub tokens, non-root container with a read-only root filesystem. |
+
+### Bring your existing collection
+
+Use **Add model → Local collection** to preserve files from Hugging Face caches, Ollama,
+LM Studio or GGUF folders. Local file sets stay separate from complete Hub revisions.
+When adding a new revision, LLM Ark reuses matching weights with copy-on-write clones
+where supported, or makes independent copies to save bandwidth.
+
+Open **Use this model** on a verified revision for runtime commands and export. Configure
+weekly or monthly offline checks and optional Unraid, Discord or ntfy alerts in **Settings**.
+See [collections, space estimates and maintenance](docs/collections.md).
 
 ## 🚀 Install
 
 ### Unraid
 
-> [!NOTE]
+**Upgrading from 0.1.0?** Back up private appdata before starting 0.2.0. The new
+catalog schema requires a pre-upgrade copy for rollback. Read the
+[upgrade and rollback guide](docs/install-unraid.md) before switching images.
+
 > The template follows Unraid's Community Applications starter but has **not been submitted to
 > Community Applications yet**, and LLM Ark has **not been validated on real Unraid hardware**.
 > Start with a throwaway share. Full walkthrough: [docs/install-unraid.md](docs/install-unraid.md).
@@ -69,7 +83,7 @@ works straight from disk.
    ```
    Then Docker → Add Container → Template → **llm-ark**. Defaults: `/config` →
    `/mnt/user/appdata/llm-ark`, `/archive` → `/mnt/user/ModelArchive`, WebUI port 8275, image
-   `ghcr.io/cheesejaguar/llm-ark:0.1.0`.
+   `ghcr.io/cheesejaguar/llm-ark:0.2.0`.
 3. **First run.** Open the container's Console and run `llm-ark setup-code`, open the WebUI,
    enter the code, and create your admin. Then choose **Use /archive as the archive**.
 4. **Try it** with the 21 MB test model the empty Library suggests.
@@ -79,7 +93,7 @@ works straight from disk.
 ```bash
 git clone https://github.com/cheesejaguar/llm-ark.git && cd llm-ark
 cp .env.example .env                 # set LLM_ARK_CONFIG and LLM_ARK_ARCHIVE host paths
-docker compose pull && docker compose up -d     # or: docker compose up -d --build
+docker compose pull && docker compose up -d     # or build locally with docker compose up -d --build
 docker compose exec llm-ark llm-ark setup-code
 ```
 
@@ -244,17 +258,20 @@ and LLM Ark contacts Hugging Face only for downloads and checks you start.
 > independent copy of the archive share somewhere else and verify it there.
 > See [docs/restore.md](docs/restore.md).
 
-A checksum match proves the files are exactly what was published at that commit. It does not
-prove a model works, is safe, or runs in your software.
+Offline verification checks the files against the saved manifest. Keep an independent copy of
+the manifest if other people can write to the share. Checksums cannot tell you whether a model
+is safe or compatible with your software.
 
 ## 🔐 Security
 
-Authentication on every request (LAN included); first admin via a one-time code printed inside the
-container; Argon2id; server-side, rotating, expiring sessions in `HttpOnly` + `SameSite=Strict`
-cookies; CSRF token and Origin check on every write; rate limits; forwarded headers ignored unless
-you name a trusted proxy; outbound HTTP restricted to Hugging Face over TLS with private addresses
-blocked; the token stored `0600`, validated as read-only, never returned, redacted everywhere;
-strict CSP; container runs as 99:100 with a read-only root, no capabilities and no new privileges.
+Create the admin with a one-time setup code. The app protects the library with Argon2id
+password hashing, expiring server-side sessions, CSRF and origin checks, and rate limits.
+It accepts read-only Hub tokens and keeps the token file in private appdata by default.
+The container defaults to UID 99 and GID 100. The supplied Compose and Unraid configurations
+drop capabilities, disable privilege escalation and mount the root filesystem read-only.
+
+New automatic and WebUI catalog backups exclude sign-in records. Protect older backups and
+full CLI backups like appdata. See [backup privacy and restore](docs/restore.md#catalog-backup-privacy).
 
 Details: [SECURITY.md](SECURITY.md) · [threat model](docs/threat-model.md).
 
@@ -262,22 +279,24 @@ Details: [SECURITY.md](SECURITY.md) · [threat model](docs/threat-model.md).
 
 ```mermaid
 pie showData
-  title Automated tests (108)
-  "Archive, resume, crash recovery" : 14
-  "Integrity, repair, restore" : 7
-  "Storage states" : 8
-  "Security" : 29
+  title Automated tests (152)
+  "Archive, resume, crash recovery" : 16
+  "Integrity, repair, restore" : 11
+  "Storage states" : 17
+  "Security" : 36
   "Taxonomy and Discover" : 14
-  "Packaging and units" : 15
-  "Browser E2E (Playwright)" : 21
+  "Collections and reuse" : 8
+  "Maintenance" : 7
+  "Packaging and units" : 20
+  "Browser E2E (Playwright)" : 23
 ```
 
 | Check | Result |
 |---|---|
-| Backend integration suite (real model-mirror code against a local fake Hub) | 87 passed |
+| Backend integration suite (real model-mirror code against a local fake Hub) | 129 passed |
 | Upstream model-mirror's own suite at the pinned commit | 482 passed, 1 skipped |
-| Browser E2E: flows, axe WCAG 2.2 AA in both themes, keyboard, 320 px reflow, reduced motion | 21 passed |
-| 1,016-model library: first rows / filter / grouped view | ~0.2 s / ~33 ms / ~0.25 s |
+| Browser E2E: flows, axe WCAG 2.2 AA in both themes, keyboard, 320 px reflow, reduced motion | 23 passed |
+| 1,016-model demo in Chromium, first rows / filter / grouped view | 233 ms / 62 ms / 336 ms |
 | Real Hub proof: tiny model archived, then restored and verified with the network blocked | passed ([details](docs/testing.md#proof-runs)) |
 
 Design process, critique and audit: [docs/design-process.md](docs/design-process.md),
@@ -286,8 +305,8 @@ Design process, critique and audit: [docs/design-process.md](docs/design-process
 ## 🧰 Development
 
 ```bash
-cd backend && uv sync && uv run pytest                    # integration + security suites
-cd frontend && npm ci && npm run build && npx playwright test   # browser E2E, axe, screenshots
+(cd backend && uv sync && uv run pytest)                    # integration + security suites
+(cd frontend && npm ci && npm run build && npx playwright test)   # browser E2E, axe, screenshots
 scripts/dev-server.sh demo 8276                           # loopback demo with synthetic data
 scripts/smoke-native.sh                                   # real Hub tiny model + offline restore
 scripts/smoke-compose.sh                                  # the same in Docker
@@ -300,8 +319,8 @@ to GHCR with an SBOM and provenance attestation. Test inventory: [docs/testing.m
 
 ## 🗺️ Not in v1
 
-Partial archives, datasets and Spaces, torrent publishing or seeding, multi-user accounts,
-scheduled scrubs, an inference server, a cloud account, telemetry.
+Selective downloads from the Hub, datasets and Spaces, torrent publishing or seeding,
+multi-user accounts, an inference server, a cloud account, telemetry.
 
 ## 🙏 Credits and license
 

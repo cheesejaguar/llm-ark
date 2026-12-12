@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError, type Preview } from '../api';
 import { CopyButton, ErrorNotice, Notice, useTitle } from '../components/ui';
+import { LocalImport, type Collection } from './LocalImport';
 import type { StorageInfo } from './StorageSetup';
 import { bytes, dateTime, plural, shortHash } from '../format';
 
@@ -15,13 +16,23 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
   useTitle('Add model');
   const [params] = useSearchParams();
   const navigate = useNavigate();
+  const [local, setLocal] = useState(params.get('source') === 'local');
+  const [candidate, setCandidate] = useState<Collection | null>(null);
   const [input, setInput] = useState(params.get('repo') ?? '');
-  const [revision, setRevision] = useState('');
+  const [revision, setRevision] = useState(params.get('revision') ?? '');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState<'lookup' | 'queue' | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const request = useRef<AbortController | null>(null);
+
+  const invalidateLookup = () => {
+    request.current?.abort();
+    setBusy(null);
+    setPreview(null);
+    setError(null);
+  };
 
   useEffect(() => {
     if (preview || error) resultRef.current?.focus();
@@ -29,20 +40,27 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
   // Arriving from Discover with ?lookup=1: resolve right away (still read-only until you confirm).
   useEffect(() => {
     if (params.get('lookup') === '1' && input.trim()) void lookup();
+    return () => request.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const lookup = async (e?: FormEvent) => {
     e?.preventDefault();
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setBusy('lookup');
     setError(null);
     setPreview(null);
     try {
-      setPreview(await api<Preview>('/api/resolve', { method: 'POST', body: { input, revision: revision || null } }));
+      const result = await api<Preview>('/api/resolve', {
+        method: 'POST', body: { input, revision: revision || null, import_id: candidate?.id }, signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setPreview(result);
     } catch (err) {
-      setError(err);
+      if (!controller.signal.aborted) setError(err);
     } finally {
-      setBusy(null);
+      if (!controller.signal.aborted) setBusy(null);
     }
   };
   const queue = async () => {
@@ -75,13 +93,33 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
     <div className="page-pad narrow stack">
       <div className="stack-sm">
         <h1>Add model</h1>
-        <p className="muted">LLM Ark saves the complete repository at one exact commit: weights, config, tokenizer, model card and license.</p>
+        <div className="row">
+          {['Hugging Face', 'Local collection'].map((label, index) => (
+            <button type="button" className={'btn ' + (local === !!index ? 'primary' : 'quiet')} key={label}
+              aria-pressed={local === !!index} disabled={busy === 'queue'} onClick={() => {
+                if (local === !!index) return;
+                invalidateLookup();
+                setLocal(!!index);
+                setCandidate(null);
+              }}>{label}</button>
+          ))}
+        </div>
       </div>
       {storageBlocked ? (
         <Notice tone="bad" title={storage!.headline}>
           {storage!.detail} You can look models up, but nothing can be queued until the archive is ready.
         </Notice>
       ) : null}
+      {local ? <LocalImport available={!!storage?.imports} writable={!!storage?.can_write} onMatch={item => {
+        invalidateLookup();
+        setCandidate(item);
+        setInput(item.repo ?? '');
+        setRevision(item.commit ?? '');
+        setLocal(false);
+      }} /> : <>
+      {candidate ? <Notice tone="warn" title="Match against a complete repository">
+        {candidate.label} · Look up the published revision to compare files. Only the model ID and revision go to Hugging Face.
+      </Notice> : <p className="muted">Save the entire repository at one exact commit, including weights, config, tokenizer, model card and license.</p>}
       <form className="stack" onSubmit={lookup}>
         <div className="form-row">
           <div>
@@ -94,7 +132,8 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
               type="text"
               placeholder="owner/name or https://huggingface.co/owner/name"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              disabled={busy === 'queue'}
+              onChange={(e) => { invalidateLookup(); setInput(e.target.value); }}
               autoComplete="off"
               spellCheck={false}
               aria-describedby="model-hint"
@@ -105,7 +144,8 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
             <label className="field-label" htmlFor="revision-input">
               Branch, tag or commit
             </label>
-            <input id="revision-input" type="text" placeholder="main" value={revision} onChange={(e) => setRevision(e.target.value)} autoComplete="off" spellCheck={false} />
+            <input id="revision-input" type="text" placeholder="main" value={revision} disabled={busy === 'queue'}
+              onChange={(e) => { invalidateLookup(); setRevision(e.target.value); }} autoComplete="off" spellCheck={false} />
           </div>
           <button className="btn" type="submit" disabled={!input.trim() || busy !== null}>
             {busy === 'lookup' ? 'Looking up…' : 'Look up'}
@@ -119,6 +159,7 @@ export function AddModel({ storage }: { storage: StorageInfo | null }) {
         {error ? <ErrorNotice error={error} actions={errorActions} /> : null}
         {preview ? <PreviewCard p={preview} onQueue={queue} busy={busy === 'queue'} storageBlocked={!!storageBlocked} onCancel={() => { setPreview(null); inputRef.current?.focus(); }} /> : null}
       </div>
+      </>}
     </div>
   );
 }
@@ -160,6 +201,16 @@ function PreviewCard({ p, onQueue, onCancel, busy, storageBlocked }: { p: Previe
           <dd>
             <span className="path">{p.target_path}</span>
           </dd>
+          {p.reuse && (p.reuse.bytes > 0 || p.reuse.import_bytes > 0) ? <>
+            <dt>Reuse</dt>
+            <dd>{p.reuse.bytes ? <div>{bytes(p.reuse.bytes)} from earlier revisions · {p.reuse.clone ? 'copy-on-write' : 'separate copies'}</div> : null}
+              {p.reuse.import_bytes ? <div>{bytes(p.reuse.import_bytes)} from the collection, subject to hash checks</div> : null}
+            </dd>
+            <dt>Additional space</dt>
+            <dd><strong>{bytes(p.reuse.additional_bytes)} estimated</strong>
+              <div className="hint">Unmatched files are downloaded. If cloning fails, allow up to {bytes(p.total_bytes)} plus working space.</div>
+            </dd>
+          </> : null}
           <dt>Space</dt>
           <dd>{p.space.free_bytes !== null ? `${bytes(p.space.free_bytes)} free on the archive share` : 'Free space unknown'}</dd>
         </dl>
@@ -216,7 +267,7 @@ function PreviewCard({ p, onQueue, onCancel, busy, storageBlocked }: { p: Previe
       </details>
       <div className="row">
         {already ? (
-          <Link className="btn primary" to={`/library/${p.repo_id}`}>
+          <Link className="btn primary" to={`/library/${p.repo_id}?rev=${p.resolved_commit}`}>
             Open in library
           </Link>
         ) : queued && p.active_job_id ? (
@@ -228,7 +279,7 @@ function PreviewCard({ p, onQueue, onCancel, busy, storageBlocked }: { p: Previe
             {busy ? 'Queuing…' : `Archive ${bytes(p.total_bytes)}`}
           </button>
         )}
-        <button className="btn" onClick={onCancel}>
+        <button className="btn" onClick={onCancel} disabled={busy}>
           Cancel
         </button>
       </div>

@@ -12,16 +12,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, catalog, hub
+from . import __version__, catalog, collections_local, hub, maintenance, reuse
 from . import auth as authmod
-from .db import Database, backup_catalog
+from .db import Database, DatabaseError, backup_catalog
 from .events import Broker, sse_format
 from .layout import (
     LayoutError,
+    open_regular,
     quarantine_root,
     read_manifest,
     safe_child,
@@ -30,7 +32,7 @@ from .layout import (
 )
 from .redact import RedactingFilter, redact
 from .settings import Settings, load_settings
-from .storage import ArchiveStatus, StorageError, enroll, preflight_space, read_identity, remove_tree_inside
+from .storage import ArchiveStatus, StorageError, enroll, preflight_space, read_identity, remove_tree_inside, valid_export_dir
 from .supervisor import JobError, Supervisor
 
 log = logging.getLogger("llm_ark")
@@ -38,6 +40,29 @@ SESSION_COOKIE = "ark_session"
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 UPSTREAM_PIN = {"name": "model-mirror", "repo": "https://github.com/xlr8harder/model-mirror",
                 "commit": "3b97778627abfb01e4542ecfe01b79d59ea3159e", "version": "0.3.2"}
+
+
+class BodyLimit:
+    """Bound buffered JSON before validation, including requests without Content-Length."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in UNSAFE_METHODS:
+            return await self.app(scope, receive, send)
+        # Bulk verification accepts up to 5,000 model IDs. All other writes are small forms.
+        remaining = 2 * 1024 * 1024 if scope["path"] == "/api/verify-many" else 16 * 1024
+
+        async def limited_receive():
+            nonlocal remaining
+            message = await receive()
+            remaining -= len(message.get("body", b""))
+            if remaining < 0:
+                raise HTTPException(status_code=413, detail="Request body too large.")
+            return message
+
+        return await self.app(scope, limited_receive, send)
 
 
 class ApiError(Exception):
@@ -120,6 +145,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="LLM Ark", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None,
                   openapi_url=None)
 
+    app.add_middleware(BodyLimit)
+
     # ---------------------------------------------------------------- middleware
     @app.middleware("http")
     async def security(request: Request, call_next):
@@ -133,6 +160,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response = await call_next(request)
         apply_security_headers(response, settings, request.url.path)
         return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        # FastAPI's default errors can echo passwords, setup codes and Hub tokens.
+        return error_response(422, "invalid_input", "Check the submitted fields and try again.")
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
@@ -173,7 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("auth_required", "Sign in to continue.", 401)
         if request.method in UNSAFE_METHODS:
             sent = request.headers.get("x-csrf-token", "")
-            if not sent or not secrets.compare_digest(sent, session.csrf_token):
+            if not sent.isascii() or not secrets.compare_digest(sent, session.csrf_token):
                 raise ApiError("bad_csrf", "Your session token is stale. Reload the page and try again.", 403)
         return session
 
@@ -299,14 +331,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         backups = []
         folder = settings.archive_dir / ".llm-ark" / "catalog-backups"
         if not settings.demo and status.can_read and folder.is_dir():
-            backups = [{"name": p.name, "bytes": p.stat().st_size, "at": p.stat().st_mtime}
-                       for p in sorted(folder.glob("catalog-*.sqlite3"))[-7:]]
+            for p in sorted(folder.glob("catalog-*.sqlite3"))[-settings.catalog_backups_kept:]:
+                try:
+                    info = p.lstat()
+                    if not p.is_symlink() and p.is_file():
+                        backups.append({"name": p.name, "bytes": info.st_size, "at": info.st_mtime})
+                except OSError:
+                    continue
         export = None
         if settings.export_dir is not None:
             from .storage import is_distinct_mount
 
             ed = settings.export_dir
-            export = {"path": str(ed), "available": ed.is_dir() and os.access(ed, os.W_OK),
+            export = {"path": str(ed), "available": valid_export_dir(settings),
                       "mounted": ed.is_dir() and (is_distinct_mount(ed) or settings.allow_non_mount_archive)}
         reconcile = state.supervisor.last_reconcile or {}
         return {
@@ -318,6 +355,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "catalog database." if state.db.config_fstype == "fuse.shfs" else None
             ),
             "export": export,
+            "imports": collections_local.available(settings) and not settings.demo,
+            "uid": os.getuid(), "gid": os.getgid(),
+            "appdata_writable": os.access(settings.config_dir, os.W_OK | os.X_OK),
+            "mapping_ok": status.mounted or settings.allow_non_mount_archive,
             "orphan_staging": reconcile.get("orphan_staging", []),
             "demo": settings.demo,
         }
@@ -350,7 +391,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if identity is None:
             raise ApiError("no_archive", "No LLM Ark archive marker in the archive folder.", 404)
         items, errors, total = [], [], 0
-        for rel, manifest, error in catalog.iter_manifests(settings.archive_dir):
+        for rel, manifest, error in catalog.iter_manifests(settings.archive_dir, identity["archive_id"]):
             if manifest is None:
                 errors.append({"path": rel, "error": error})
                 continue
@@ -376,6 +417,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("no_archive", "No LLM Ark archive marker in the archive folder.", 404)
         if body.archive_id != identity["archive_id"]:
             raise ApiError("confirm_mismatch", "The archive changed since you inspected it. Inspect it again.", 409)
+        status = state.supervisor.storage(refresh=True)
+        if status.state not in {"not_enrolled", "ready", "busy", "read_only"}:
+            raise ApiError("storage_unavailable", status.headline, 409, status.detail)
         expected = state.db.get_setting("archive_id")
         if expected and expected != identity["archive_id"]:
             raise ApiError("already_enrolled", "This app is set up with a different archive.", 409)
@@ -404,8 +448,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("archive_present", "The expected archive is mounted and healthy; nothing to forget.", 409)
         if body.confirm.strip() != f"forget {expected[:8]}":
             raise ApiError("confirm_mismatch", f"Type “forget {expected[:8]}” to confirm.", 400)
-        if state.db.one("SELECT 1 FROM jobs WHERE state IN ('running')"):
-            raise ApiError("busy", "Wait for the running job to stop.", 409)
+        if state.db.one("SELECT 1 FROM jobs WHERE state IN ('queued','running')"):
+            raise ApiError("busy", "Stop queued and running jobs before forgetting this archive.", 409)
+        if state.db.one("SELECT 1 FROM snapshots LIMIT 1") or state.db.one("SELECT 1 FROM jobs LIMIT 1"):
+            raise ApiError("catalog_in_use", "This catalog belongs to the original archive. Use fresh appdata "
+                           "for a different archive, or reconnect the original share.", 409)
         state.db.delete_setting("archive_id")
         state.supervisor.writer_lock.release()
         return state.supervisor.storage(refresh=True).to_json()
@@ -414,8 +461,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def backup_now(request: Request, session=Depends(current_session)):
         require_not_demo()
         require_write(request)
-        path = backup_catalog(st(request).db, settings.archive_dir, settings.catalog_backups_kept)
-        return {"path": str(path), "bytes": path.stat().st_size}
+        try:
+            path = backup_catalog(st(request).db, settings.archive_dir, settings.catalog_backups_kept)
+            return {"path": str(path), "bytes": path.stat().st_size}
+        except (OSError, DatabaseError) as exc:
+            raise ApiError("backup_failed", "Catalog backup failed. Check both mounts and their free space.", 409) from exc
 
     # ---------------------------------------------------------------- token
     @app.get("/api/token")
@@ -449,7 +499,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"configured": False}
 
     # ---------------------------------------------------------------- resolve and enqueue
+    @app.post("/api/imports/scan")
+    def scan_imports(request: Request, session=Depends(current_session)):
+        require_not_demo()
+        authmod.rate_limit(st(request).db, f"scan:{session.user_id}", limit=30, window=300, lockout=30)
+        items, limited = collections_local.select(settings)
+        return {"items": items, "limited": limited}
+
+    class ImportBody(BaseModel):
+        id: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+    @app.post("/api/imports")
+    def import_files(body: ImportBody, request: Request, session=Depends(current_session)):
+        require_not_demo()
+        status = require_write(request)
+        state = st(request)
+        item = collections_local.select(settings, body.id)
+        repo_id = item["local_repo"]
+        files = [{"path": f["path"], "size": f["size"]} for f in item["files"]]
+        space = preflight_space(status.free_bytes, item["total_bytes"], max(f["size"] for f in files), 0, False)
+        if not space.ok:
+            raise ApiError("insufficient_space", space.warnings[0], 409)
+        snap = catalog.snapshot_by_commit(state.db, repo_id, body.id)
+        if snap and snap["state"] == "complete":
+            raise ApiError("already_saved", "This file set is already in your library.", 409)
+        plan = {"local": True, "private": True, "files": files, "file_count": len(files),
+                "total_bytes": item["total_bytes"], "import_sources": {f["path"]: f for f in item["files"]}}
+        catalog.upsert_model(state.db, repo_id, private=True)
+        result = state.supervisor.enqueue("archive", repo_id, commit=body.id, requested_ref=collections_local.LOCAL_REF,
+                                          plan=plan)
+        state.broker.publish("library", repo_id=repo_id)
+        return result
+
     class ResolveBody(BaseModel):
+        import_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
         input: str = Field(max_length=500)
         revision: str | None = Field(default=None, max_length=200)
 
@@ -466,13 +549,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         repo_id = plan["repo_id"] = getattr(info, "id", None) or parsed.repo_id
         validate_repo_id(repo_id)
         saved = state.db.query(
-            "SELECT s.commit_sha, s.published_at, s.bytes FROM snapshots s JOIN models m ON m.id = s.model_id "
+            "SELECT s.commit_sha, s.published_at, s.bytes, s.verify_result, s.verify_origin "
+            "FROM snapshots s JOIN models m ON m.id = s.model_id "
             "WHERE m.repo_id = ? AND s.state = 'complete' ORDER BY s.published_at DESC",
             (repo_id,),
         )
         active = state.db.one(
-            "SELECT id, commit_sha, state FROM jobs WHERE kind='archive' AND repo_id=? AND state IN ('queued','running')",
-            (repo_id,),
+            "SELECT id, commit_sha, state FROM jobs WHERE kind='archive' AND repo_id=? AND commit_sha=? "
+            "AND state IN ('queued','running')", (repo_id, plan["resolved_commit"]),
         )
         duplicate = "new"
         if any(r["commit_sha"] == plan["resolved_commit"] for r in saved):
@@ -487,7 +571,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             for r in state.db.query("SELECT bytes_total, bytes_done FROM jobs WHERE kind='archive' AND state IN "
                                     "('queued','running')")
         )
-        space = preflight_space(status.free_bytes, plan["total_bytes"], plan["largest_file"]["size"], reserved,
+        if body.import_id:
+            item = collections_local.select(settings, body.import_id)
+            plan["import_sources"] = collections_local.match_files(plan, item)
+            if not plan["import_sources"]:
+                raise ApiError("no_match", "No matching files. Check the model ID and revision or import offline.", 409)
+        reuse_info = {"sources": {}, "reusable": 0, "clone": False}
+        if saved and status.can_write and duplicate == "other_revisions":
+            reuse_info = reuse.plan_reuse(settings.archive_dir, status.archive_id, repo_id, plan["files"], saved)
+        plan["reuse"] = reuse_info
+        additional = plan["total_bytes"] - (reuse_info["reusable"] if reuse_info["clone"] else 0)
+        space = preflight_space(status.free_bytes, additional, plan["largest_file"]["size"], reserved,
                                 status.unraid_user_share)
         preview_id = secrets.token_urlsafe(16)
         now = time.time()
@@ -518,6 +612,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                 for r in saved],
             "active_job_id": active["id"] if active else None,
             "space": space.to_json(),
+            "reuse": {"bytes": reuse_info["reusable"], "clone": reuse_info["clone"], "additional_bytes": additional,
+                      "import_bytes": sum(f["size"] for path, f in plan.get("import_sources", {}).items()
+                                          if path not in reuse_info["sources"])},
             "storage": {"state": status.state, "headline": status.headline, "can_write": status.can_write},
             "target_path": f"{settings.archive_dir}/snapshots/{owner}/{name}/{plan['resolved_commit']}",
             "payload_path": f"{settings.archive_dir}/snapshots/{owner}/{name}/{plan['resolved_commit']}/models/{owner}/{name}",
@@ -548,6 +645,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status = state.supervisor.storage(refresh=True)
             if status.state in {"not_mounted", "marker_missing", "wrong_archive", "unreadable", "not_enrolled"}:
                 raise ApiError("storage_unavailable", status.headline, 409, status.detail)
+            remaining = plan["total_bytes"]
+            if plan.get("reuse", {}).get("clone") and status.can_write:
+                # Sources can be removed between lookup and confirmation.
+                for f in plan["files"]:
+                    rel = plan["reuse"]["sources"].get(f["path"])
+                    if rel and safe_child(settings.archive_dir, rel).is_file():
+                        remaining -= f["size"]
+            space = preflight_space(status.free_bytes, remaining, plan["largest_file"]["size"], 0, False)
+            if not space.ok and not state.db.one(
+                "SELECT 1 FROM jobs WHERE kind='archive' AND repo_id=? AND commit_sha=? AND state IN ('queued','running')",
+                (row["repo_id"], row["commit_sha"]),
+            ):
+                raise ApiError("insufficient_space", space.warnings[0], 409)
             result = state.supervisor.enqueue("archive", row["repo_id"], commit=row["commit_sha"],
                                               requested_ref=row["requested_ref"], plan=plan)
             catalog.upsert_model(state.db, row["repo_id"], license=plan.get("license"), gated=plan.get("gated", False),
@@ -565,12 +675,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if snap is None or snap["state"] != "complete":
             raise ApiError("not_found", "That revision is not in the archive.", 404)
         if body.kind == "repair":
-            if snap["verify_result"] not in ("missing", "damaged"):
+            if snap["requested_ref"] == collections_local.LOCAL_REF:
+                raise ApiError("local_only", "Restore a local import from the original files or a backup.", 409)
+            if snap["verify_origin"] != "local" or snap["verify_result"] not in ("missing", "damaged"):
                 raise ApiError("nothing_to_repair", "The last verification found nothing to repair. Verify offline "
                                "first.", 409)
             require_write(request)
         if body.kind == "export":
-            if settings.export_dir is None or not settings.export_dir.is_dir():
+            if not valid_export_dir(settings):
                 raise ApiError("export_disabled", "No export folder is mounted. Map one to the export path in the "
                                "container settings.", 409)
         if body.kind == "verify":
@@ -594,8 +706,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not status.can_read:
             raise ApiError("storage_unavailable", status.headline, 409, status.detail)
         queued, already, total_bytes = 0, 0, 0
-        for repo_id in dict.fromkeys(body.repo_ids):
+        repos = dict.fromkeys(body.repo_ids)
+        for repo_id in repos:
             validate_repo_id(repo_id)
+        for repo_id in repos:
             rows = state.db.query(
                 "SELECT s.id, s.commit_sha, s.bytes, s.file_count FROM snapshots s JOIN models m ON m.id = s.model_id "
                 "WHERE m.repo_id = ? AND s.state = 'complete' ORDER BY COALESCE(s.verified_at, 0)",
@@ -694,13 +808,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             {"job_id": r["id"], "repo_id": r["repo_id"], "kind": r["kind"], "code": r["error_code"],
              "message": r["error_message"], "at": r["finished_at"]}
             for r in state.db.query(
-                "SELECT * FROM jobs WHERE state='failed' AND finished_at > ? ORDER BY finished_at DESC LIMIT 5",
+                "SELECT id, repo_id, kind, error_code, error_message, finished_at FROM jobs "
+                "WHERE state='failed' AND finished_at > ? ORDER BY finished_at DESC LIMIT 5",
                 (time.time() - 14 * 86400,),
             )
         ]
         return {
             "models": models,
             "totals": {"models": len(models), "bytes": sum(m["bytes"] for m in models if m["revisions"]),
+                       "active_jobs": state.db.one("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')")[0],
                        "attention": sum(1 for m in models if m["status"] in {"damaged", "missing", "failed", "unverified"})},
             "storage": {"state": status.state, "headline": status.headline, "detail": status.detail,
                         "free_bytes": status.free_bytes, "total_bytes": status.total_bytes, "label": status.label,
@@ -732,7 +848,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         validate_commit(commit)
         state = st(request)
         snap = catalog.snapshot_by_commit(state.db, repo_id, commit)
-        if snap is None:
+        if snap is None or snap["state"] != "complete":
             raise ApiError("not_found", "That revision is not in the archive.", 404)
         details = json.loads(snap["verify_details"] or "{}")
         status_by_path = {f["path"]: f for f in details.get("files", [])}
@@ -741,14 +857,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"files": files, "verified_at": snap["verified_at"], "method": snap["verify_method"]}
         if not storage_status(state).can_read:
             raise ApiError("storage_unavailable", "The archive is not readable right now.", 409)
-        manifest = read_manifest(safe_child(settings.archive_dir, snap["rel_path"]))
+        manifest = read_manifest(safe_child(settings.archive_dir, snap["rel_path"]), repo_id=repo_id,
+                                 commit=commit, archive_id=state.supervisor.expected_archive_id())
         files = []
         for f in manifest.files:
-            checked = status_by_path.get(f.path)
+            local = snap["verify_origin"] == "local"
+            checked = status_by_path.get(f.path) if local else None
             files.append({
                 "path": f.path, "size": f.size, "sha256": f.sha256,
                 "hub_hash": f.hub_lfs_sha256 or f.hub_blob_id, "hub_hash_kind": "lfs-sha256" if f.hub_lfs_sha256 else "git-blob-sha1",
-                "status": checked["status"] if checked else ("verified" if snap["verify_result"] == "intact" else "unchecked"),
+                "status": checked["status"] if checked else ("verified" if local and snap["verify_result"] == "intact" else "unchecked"),
                 "reason": checked.get("reason") if checked else None,
             })
         return {"files": files, "verified_at": snap["verified_at"], "method": snap["verify_method"],
@@ -762,16 +880,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if settings.demo:
             return PlainTextResponse("# Demo model card\n\nThis is sample text shown in demo mode.\n")
         snap = catalog.snapshot_by_commit(state.db, repo_id, commit)
-        if snap is None:
+        if snap is None or snap["state"] != "complete":
             raise ApiError("not_found", "That revision is not in the archive.", 404)
+        if not storage_status(state).can_read:
+            raise ApiError("storage_unavailable", "The archive is not readable right now.", 409)
         snapshot_dir = safe_child(settings.archive_dir, snap["rel_path"])
-        manifest = read_manifest(snapshot_dir)
+        manifest = read_manifest(snapshot_dir, repo_id=repo_id, commit=commit,
+                                 archive_id=state.supervisor.expected_archive_id())
         readme = next((f for f in manifest.files if f.path.lower() == "readme.md"), None)
         if readme is None:
             raise ApiError("no_readme", "This revision has no README.md.", 404)
         path = safe_child(safe_child(snapshot_dir, manifest.payload_dir), readme.path)
-        with open(path, "rb") as handle:
-            raw = handle.read(256 * 1024)
+        try:
+            with open_regular(path) as handle:
+                raw = handle.read(256 * 1024)
+        except OSError as exc:
+            raise ApiError("no_readme", "Could not read README.md. Verify this revision offline.", 404) from exc
         text = raw.decode("utf-8", errors="replace")
         if text.startswith("---"):
             end = text.find("\n---", 3)
@@ -785,39 +909,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         require_not_demo()
         repo_id = _repo(owner, name)
         state = st(request)
-        m = state.db.one("SELECT * FROM models WHERE repo_id = ?", (repo_id,))
-        if m is None:
+        if not state.db.one("SELECT id FROM models WHERE repo_id=?", (repo_id,)):
             raise ApiError("not_found", "That model is not in the library.", 404)
-        snaps = state.db.query("SELECT commit_sha, requested_ref FROM snapshots WHERE model_id = ? AND state='complete' "
-                               "ORDER BY published_at DESC", (m["id"],))
-        ref = next((s["requested_ref"] for s in snaps if s["requested_ref"] and len(s["requested_ref"]) != 40), "main")
-        token = hub.read_token(settings)
-        now = time.time()
         try:
-            info = hub.repo_info(repo_id, ref, token)
-        except hub.HubError as exc:
-            if exc.code in {"repo_not_found", "revision_not_found"}:
-                upstream, message, commit = "gone", (
-                    "Hugging Face no longer lists this repository or branch (it may also be private or renamed). "
-                    "Your saved copy is unaffected."), None
-            elif exc.code == "hub_unreachable":
-                upstream, message, commit = "unreachable", "Archive intact. Hugging Face unreachable.", m["upstream_commit"]
-            elif exc.code in {"gated", "gated_no_access", "bad_token"}:
-                upstream, message, commit = "no_access", exc.message, m["upstream_commit"]
-            else:
-                raise
-        else:
-            commit = info.sha
-            if any(s["commit_sha"] == commit for s in snaps):
-                upstream, message = "current", f"No newer revision on {ref}."
-            else:
-                upstream, message = "newer", f"A newer revision is available on {ref}."
-        state.db.execute(
-            "UPDATE models SET upstream_checked_at=?, upstream_state=?, upstream_commit=?, upstream_message=? WHERE id=?",
-            (now, upstream, commit, message, m["id"]),
-        )
-        state.broker.publish("library", repo_id=repo_id)
-        return {"state": upstream, "message": message, "commit": commit, "ref": ref, "checked_at": now}
+            return maintenance.check_upstream(state.db, settings, state.broker, repo_id)
+        except LayoutError as exc:
+            raise ApiError("local_only", str(exc), 409) from exc
+
+    @app.get("/api/maintenance")
+    def maintenance_status(request: Request, session=Depends(current_session)):
+        db = st(request).db
+        return {"schedule": maintenance.Schedule(**db.get_setting("schedule", {})).model_dump(),
+                "sweep": db.get_setting("sweep"), "alerts": db.get_setting("alerts", []),
+                "available": {c: bool(maintenance.destination(settings, c)) for c in ("discord", "ntfy")}}
+
+    @app.put("/api/maintenance")
+    def update_schedule(body: maintenance.Schedule, request: Request, session=Depends(current_session)):
+        require_not_demo()
+        state = st(request)
+        for channel in ("ntfy", "discord"):
+            if getattr(body, channel) and not maintenance.destination(settings, channel):
+                raise ApiError("missing_destination", f"Configure a valid {channel} URL in appdata first.", 409)
+        old = maintenance.Schedule(**state.db.get_setting("schedule", {}))
+        if (old.frequency, old.weekday, old.day, old.hour) != (body.frequency, body.weekday, body.day, body.hour):
+            state.db.set_setting("schedule_start", time.time())
+        state.db.set_setting("schedule", body.model_dump())
+        state.supervisor.wake()
+        return maintenance_status(request, session)
 
     # ---------------------------------------------------------------- grouping (taxonomy overrides)
     class GroupingBody(BaseModel):
@@ -951,6 +1069,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if snap is None or snap["state"] != "complete":
             raise ApiError("not_found", "That revision is not in the archive.", 404)
         src = safe_child(settings.archive_dir, snap["rel_path"])
+        read_manifest(src, repo_id=repo_id, commit=commit, archive_id=state.supervisor.expected_archive_id())
         qroot = quarantine_root(settings.archive_dir)
         qroot.mkdir(parents=True, exist_ok=True)
         now = time.time()
@@ -994,6 +1113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dest = safe_child(settings.archive_dir, q["original_rel_path"])
         if dest.exists():
             raise ApiError("target_exists", "A copy of this revision already exists at its original place.", 409)
+        read_manifest(src, repo_id=q["repo_id"], commit=q["commit_sha"], archive_id=state.supervisor.expected_archive_id())
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.rename(src, dest)
         try:
@@ -1001,7 +1121,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except OSError:
             pass
         state.db.execute("UPDATE quarantine SET restored_at = ? WHERE id = ?", (time.time(), qid))
-        state.db.execute("UPDATE snapshots SET state = 'complete' WHERE id = ?", (q["snapshot_id"],))
+        state.db.execute("UPDATE snapshots SET state='complete', verify_origin='recorded', verify_details=NULL "
+                         "WHERE id=?", (q["snapshot_id"],))
         state.broker.publish("library", repo_id=q["repo_id"])
         return {"restored": True}
 
@@ -1026,15 +1147,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("unsafe_path", "Refusing to delete outside quarantine.", 400)
         if target.exists():
             try:
-                manifest = read_manifest(target)
-                if manifest.resolved_commit != q["commit_sha"]:
-                    raise ApiError("unsafe_path", "Quarantined folder does not match its record; not deleted.", 409)
+                read_manifest(target, repo_id=q["repo_id"], commit=q["commit_sha"],
+                              archive_id=state.supervisor.expected_archive_id())
             except LayoutError as exc:
                 raise ApiError("unsafe_path", "Quarantined folder has no matching manifest; not deleted.", 409) from exc
-            remove_tree_inside(qroot, holder)
+            remove_tree_inside(qroot, target)  # never delete siblings, even in a reused quarantine folder
+            try:
+                holder.rmdir()
+            except OSError:
+                pass
         state.db.execute("UPDATE quarantine SET purged_at = ? WHERE id = ?", (time.time(), qid))
         if q["reason"] == "removed by user":
-            state.db.execute("UPDATE snapshots SET state = 'purged' WHERE id = ?", (q["snapshot_id"],))
+            state.db.execute("UPDATE snapshots SET state='purged' WHERE id=? AND state='quarantined' AND "
+                             "NOT EXISTS (SELECT 1 FROM quarantine WHERE snapshot_id=? AND reason='removed by user' "
+                             "AND purged_at IS NULL AND restored_at IS NULL)", (q["snapshot_id"], q["snapshot_id"]))
         state.broker.publish("library", repo_id=q["repo_id"])
         return {"purged": True}
 
@@ -1084,17 +1210,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield "retry: 3000\n\n"
                 for event in state.broker.since(last):
                     yield sse_format(event)
-                while True:
-                    if await request.is_disconnected():
-                        break
+                next_check = time.monotonic() + 15
+                while not await request.is_disconnected():
                     try:
-                        event = await asyncio.wait_for(queue.get(), timeout=15)
-                        yield sse_format(event)
+                        event = await asyncio.wait_for(queue.get(), timeout=max(0, next_check - time.monotonic()))
                     except TimeoutError:
-                        yield ": keepalive\n\n"
-                        if authmod.load_session(state.db, request.cookies.get(SESSION_COOKIE),
-                                                idle=settings.session_idle_seconds) is None:
+                        event = None
+                    if time.monotonic() >= next_check:
+                        current = await asyncio.to_thread(authmod.load_session, state.db, request.cookies.get(SESSION_COOKIE),
+                                                          idle=settings.session_idle_seconds, touch=False)
+                        if current is None:
                             break
+                        next_check = time.monotonic() + 15
+                    yield sse_format(event) if event else ": keepalive\n\n"
             finally:
                 state.broker.unsubscribe(queue)
 

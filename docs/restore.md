@@ -6,7 +6,7 @@
 ModelArchive/
   README-LLM-ARK.txt                     plain-text explanation for whoever finds this later
   .llm-ark/identity.json                 archive identity (random UUID)
-  .llm-ark/verifications/*.jsonl         append-only record of every offline verification
+  .llm-ark/verifications/*.jsonl         verification history when the archive is writable
   .llm-ark/catalog-backups/*.sqlite3     consistent copies of the app's catalog
   snapshots/<owner>/<repo>/<commit>/
     llm-ark.json                         portable manifest: repo, commit, requested ref,
@@ -19,6 +19,24 @@ ModelArchive/
 
 Everything needed to verify and use a model is inside its snapshot folder. Nothing in
 `/config` is required to read the archive.
+
+Local imports have `partial: true`, source kind `local` and their own inventory ID.
+Their manifest covers only the collected files. Verify the saved copy against its recorded
+hashes. Restore damaged imports from a known-good backup or the original collection.
+Hub repair is only available for complete published revisions.
+
+## Catalog backup privacy
+
+Automatic and WebUI backups are prepared in private appdata before the catalog is
+copied to the share. Allow space on appdata for the working database and a temporary
+copy during compaction. Restoring one of these backups requires creating the admin again.
+Schedule settings and alerts are also omitted. Model identifiers, job logs and local paths remain in the catalog. Restrict access to
+the share, especially to older backups that can also contain authentication records.
+
+For a full database backup including login records, use
+`llm-ark backup-db --to /config/private-backup.sqlite3` inside the container and
+protect that file like appdata. The Hugging Face token lives separately in the
+secrets folder or the configured secret mount.
 
 ## A preserved copy is not a backup
 

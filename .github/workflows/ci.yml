@@ -87,10 +87,14 @@ jobs:
           tags: llm-ark:ci
       - name: Container smoke test (no network, empty mounts)
         run: |
-          mkdir -p /tmp/ark/config /tmp/ark/archive && sudo chown 99:100 /tmp/ark/config /tmp/ark/archive
+          mkdir -p /tmp/ark/config /tmp/ark/archive /tmp/ark/import /tmp/ark/export
+          sudo chown 99:100 /tmp/ark/config /tmp/ark/archive /tmp/ark/export
           docker run -d --name ark --network none --read-only --tmpfs /tmp:rw,size=256m --cap-drop=ALL \
-            --security-opt no-new-privileges:true -v /tmp/ark/config:/config -v /tmp/ark/archive:/archive llm-ark:ci
+            --security-opt no-new-privileges:true -v /tmp/ark/config:/config -v /tmp/ark/archive:/archive \
+            -v /tmp/ark/import:/import:ro -v /tmp/ark/export:/export \
+            -e LLM_ARK_IMPORT_DIR=/import -e LLM_ARK_EXPORT_DIR=/export llm-ark:ci
           for i in $(seq 1 30); do docker exec ark python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8275/api/health')" && break; sleep 1; done
+          bash scripts/check-unraid.sh ark
           docker exec ark llm-ark status
           test "$(docker exec ark id -u)" = "99"
           docker rm -f ark

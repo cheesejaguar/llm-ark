@@ -70,3 +70,30 @@ def test_ci_actions_pinned_to_full_sha_and_least_privilege():
     release = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
     triggers = release[True] if True in release else release["on"]
     assert list(triggers) == ["push"], "release must not run on pull requests"
+
+
+def test_community_apps_profile_and_release():
+    import tomllib
+
+    from llm_ark import __version__
+
+    profile = ET.parse(ROOT / "ca_profile.xml").getroot()
+    assert profile.tag == "CommunityApplications"
+    assert profile.findtext("Profile", "").strip()
+    template = ET.parse(ROOT / "unraid/llm-ark.xml").getroot()
+    assert profile.findtext("Icon") == template.findtext("Icon")
+    assert profile.findtext("WebPage") == template.findtext("Project")
+    assert "MIT License" in (ROOT / "LICENSE").read_text()
+    config = {node.get("Target"): node for node in template.findall("Config")}
+    assert config["/import"].get("Mode") == "ro" and config["/import"].get("Required") == "false"
+    assert config["/export"].get("Mode") == "rw" and config["/export"].get("Required") == "false"
+    assert template.findtext("TemplateURL").endswith("/main/unraid/llm-ark.xml")
+    image = template.findtext("Repository")
+    assert image == yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["llm-ark"]["image"]
+    assert image.endswith(":" + __version__)
+    assert tomllib.loads((ROOT / "backend/pyproject.toml").read_text())["project"]["version"] == __version__
+    overlay = yaml.safe_load((ROOT / "compose.collections.yaml").read_text())["services"]["llm-ark"]
+    imports, exports = overlay["volumes"]
+    assert imports["target"] == "/import" and imports["read_only"]
+    assert exports["target"] == "/export" and not exports.get("read_only")
+    assert not any(v["bind"]["create_host_path"] for v in (imports, exports))

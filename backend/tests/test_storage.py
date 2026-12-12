@@ -93,12 +93,15 @@ def test_read_only_archive_allows_verify_but_pauses_writes(ready_ark, dirs, toy_
     ctrl = dirs["archive"] / ".llm-ark"
     os.chmod(ctrl, 0o555)
     try:
+        record = next((ctrl / "verifications").glob("*.jsonl"))
+        before = record.read_bytes()
         s = ready_ark.post("/api/storage/recheck").json()
         assert s["state"] == "read_only" and s["can_read"] and not s["can_write"]
         v = ready_ark.post("/api/jobs", json={"kind": "verify", "repo_id": "acme/toy-llm", "commit": commit})
         assert v.status_code in (200, 201)
         job = ready_ark.wait_job(v.json()["job"]["id"])
         assert job["state"] == "succeeded" and job["result"]["verify"]["ok"]
+        assert record.read_bytes() == before
         q = ready_ark.post(f"/api/models/acme/toy-llm/snapshots/{commit}/quarantine", json={"confirm_commit": commit})
         assert q.status_code == 409 and q.json()["error"]["code"] == "storage_unavailable"
     finally:
@@ -111,3 +114,90 @@ def test_second_instance_cannot_write(ready_ark, dirs):
     other = WriterLock(dirs["archive"])
     assert other.held_elsewhere() is True
     assert other.acquire() is False
+
+
+def test_idle_checks_do_not_sync_probes_or_walk_snapshots(ready_ark, dirs, monkeypatch):
+    from pathlib import Path
+
+    sup = ready_ark.state.supervisor
+    original = Path.iterdir
+
+    def tracked(path):
+        assert path != dirs["archive"] / "snapshots"
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", tracked)
+    monkeypatch.setattr("llm_ark.storage._write_probe", lambda path: pytest.fail("idle write probe"))
+    sup._status_at = 0
+    assert sup.storage().can_write
+
+
+@pytest.mark.parametrize("name", ["staging", "quarantine", "verifications", "catalog-backups", "writer.lock"])
+def test_control_links_block_writes(ready_ark, dirs, name):
+    # Finish any enrollment backup before replacing its destination in this test.
+    ready_ark.state.supervisor.stop()
+    target = dirs["archive"] / ".llm-ark" / name
+    if target.exists():
+        target.rename(target.with_name(name + ".saved"))
+    target.symlink_to(dirs["export"])
+    assert not ready_ark.get("/api/storage").json()["can_write"]
+    assert ready_ark.post("/api/storage/backup").status_code == 409
+    assert not list(dirs["export"].iterdir())
+
+
+def test_no_lock_created_on_wrong_share(ready_ark, dirs):
+    archive = dirs["archive"]
+    archive.rename(archive.with_name("original"))
+    assert ready_ark.get("/api/storage").json()["state"] == "not_mounted"
+    ctrl = archive / ".llm-ark"
+    ctrl.mkdir(parents=True)
+    (ctrl / "identity.json").write_text("[]")
+    assert ready_ark.get("/api/storage").json()["state"] == "wrong_archive"
+    assert not (ctrl / "writer.lock").exists()
+
+
+def test_shared_backup_omits_auth_material(ready_ark, dirs):
+    import sqlite3
+    from pathlib import Path
+
+    db = ready_ark.state.db
+    password_hash = db.one("SELECT password_hash FROM users")[0]
+    db.set_setting("token_info", {"account": "private-account"})
+    response = ready_ark.post("/api/storage/backup")
+    assert response.status_code == 200
+    path = Path(response.json()["path"])
+    raw = path.read_bytes()
+    assert password_hash.encode() not in raw and ready_ark.csrf.encode() not in raw
+    assert b"private-account" not in raw
+    assert path.stat().st_mode & 0o077 == 0
+    with sqlite3.connect(path) as catalog:
+        assert catalog.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        for table in ("sessions", "users", "setup_codes", "rate_limits"):
+            assert not catalog.execute(f"SELECT * FROM {table}").fetchall()
+        assert catalog.execute("SELECT value FROM settings WHERE key='archive_id'").fetchone()
+    assert ready_ark.get("/api/session").status_code == 200
+    assert db.get_setting("token_info")["account"] == "private-account"
+
+
+def test_daily_backup_waits_for_a_writable_archive(ark, monkeypatch):
+    from types import SimpleNamespace
+
+    from llm_ark.supervisor import Supervisor
+
+    running = ark.state.supervisor
+    running.stop()
+    sup = Supervisor(running.settings, running.db, running.broker)
+    checks = []
+    backups = []
+
+    def check_storage():
+        checks.append(len(checks) + 1)
+        if len(checks) == 3:
+            sup._stop.set()
+        return SimpleNamespace(can_write=len(checks) >= 2, can_read=False)
+
+    monkeypatch.setattr(sup, "storage", check_storage)
+    monkeypatch.setattr(sup._wake, "wait", lambda timeout: None)
+    monkeypatch.setattr(sup, "_backup_catalog", lambda: backups.append(len(checks)))
+    sup._loop()
+    assert backups == [2]

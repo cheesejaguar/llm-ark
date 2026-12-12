@@ -42,6 +42,7 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
     let pollTimer: number | null = null;
     let retryTimer: number | null = null;
     let closed = false;
+    let opened = false;
 
     const bumpSoon = () => {
       if (pending.current !== null) return;
@@ -54,6 +55,7 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
 
     const startPolling = () => {
       setMode('polling');
+      setProgress({});
       if (pollTimer) return;
       pollTimer = window.setInterval(() => {
         setLibraryTick((t) => t + 1);
@@ -77,7 +79,11 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
       source = new EventSource('/api/events');
       source.onopen = () => {
         setMode('live');
+        failures.current = [];
+        const reconnecting = opened || pollTimer !== null;
+        opened = true;
         stopPolling();
+        if (!reconnecting) return;
         // Reconnected: refetch everything so nothing missed while away is lost.
         setLibraryTick((t) => t + 1);
         setJobsTick((t) => t + 1);
@@ -85,10 +91,15 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
       };
       source.addEventListener('progress', (ev) => {
         const data = JSON.parse((ev as MessageEvent).data);
-        setProgress((p) => ({ ...p, [data.job_id]: { ...data, at: Date.now() } }));
+        // The supervisor runs a single job at a time.
+        setProgress({ [data.job_id]: { ...data, at: Date.now() } });
       });
       source.addEventListener('discover', () => setDiscoverTick((t) => t + 1));
-      source.addEventListener('job', () => bumpSoon());
+      source.addEventListener('job', (ev) => {
+        const { job_id } = JSON.parse((ev as MessageEvent).data);
+        setProgress((p) => p[job_id] ? {} : p);
+        bumpSoon();
+      });
       source.addEventListener('library', () => bumpSoon());
       source.addEventListener('storage', () => {
         setStorageTick((t) => t + 1);
@@ -97,7 +108,7 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
       source.onerror = () => {
         const now = Date.now();
         failures.current = [...failures.current.filter((t) => now - t < 30_000), now];
-        if (failures.current.length >= 3) {
+        if (source?.readyState === EventSource.CLOSED || failures.current.length >= 3) {
           source?.close();
           startPolling();
         }
@@ -110,6 +121,7 @@ export function LiveProvider({ enabled, children }: { enabled: boolean; children
       source?.close();
       stopPolling();
       if (pending.current) window.clearTimeout(pending.current);
+      pending.current = null;
     };
   }, [enabled]);
 

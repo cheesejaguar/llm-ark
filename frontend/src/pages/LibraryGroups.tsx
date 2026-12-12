@@ -37,6 +37,7 @@ function compareVersionsDesc(a: string, b: string): number {
 }
 
 export function buildLabel(m: ModelSummary): string {
+  if (m.local_only) return 'Local import';
   const t = m.taxonomy;
   if (t.quant_kind === 'original') return t.quant_levels.length ? `Original · ${t.quant_levels.join(', ')}` : 'Original weights';
   if (t.quant_levels.length && !(t.quant_levels.length === 1 && t.quant_levels[0] === t.quant_kind)) {

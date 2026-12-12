@@ -1,4 +1,9 @@
 import { defineConfig, devices } from '@playwright/test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+process.env.E2E_DIR ??= mkdtempSync(join(tmpdir(), 'llm-ark-e2e-'));
 
 // Browser E2E against the real app + a local fake Hub (no internet). See scripts/e2e-stack.sh.
 export default defineConfig({

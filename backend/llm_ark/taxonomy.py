@@ -20,6 +20,7 @@ from pathlib import Path
 import yaml
 
 from .hub import weight_groups
+from .layout import LayoutError, open_regular, safe_child, validate_repo_id
 
 # Publishers ("channels"): Hub owner → display name. Unknown owners display as-is.
 LABS: dict[str, str] = {
@@ -252,6 +253,11 @@ def classify(
     if base is None:
         base = base_from_card(card)
         source = "card" if base else "name"
+    if base:
+        try:
+            validate_repo_id(base)
+        except LayoutError:
+            base, relation, source = None, None, "name"
     if base and base.lower() == repo_id.lower():
         base, relation = None, None
     if base is None and owner in QUANTIZERS:
@@ -290,8 +296,12 @@ def front_matter(readme_text: str) -> dict:
     if end == -1:
         return {}
     try:
-        data = yaml.safe_load(readme_text[3:end])
-    except yaml.YAMLError:
+        header = readme_text[3:end]
+        # Classification only needs literal metadata, never YAML aliases or merge expansion.
+        if any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(header)):
+            return {}
+        data = yaml.safe_load(header)
+    except (yaml.YAMLError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -304,19 +314,19 @@ def offline_inputs(payload_dir: Path, manifest_files: list[dict]) -> dict:
     readme = names.get("readme.md")
     if readme:
         try:
-            with open(payload_dir / readme, "rb") as handle:
+            with open_regular(safe_child(payload_dir, readme)) as handle:
                 card = front_matter(handle.read(128 * 1024).decode("utf-8", errors="replace"))
-        except OSError:
+        except (OSError, LayoutError):
             card = {}
     config = names.get("config.json")
     if config:
         try:
-            with open(payload_dir / config, "rb") as handle:
+            with open_regular(safe_child(payload_dir, config)) as handle:
                 data = json.loads(handle.read(512 * 1024).decode("utf-8", errors="replace"))
             dtype = data.get("torch_dtype") or (data.get("text_config") or {}).get("torch_dtype")
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, RecursionError):
             dtype = None
     tags = card.get("tags") if isinstance(card.get("tags"), list) else []
     if card.get("library_name") == "gguf":
         tags = [*tags, "gguf"]
-    return {"card": card, "tags": [str(t) for t in tags], "torch_dtype": dtype if isinstance(dtype, str) else None}
+    return {"card": card, "tags": [t[:256] for t in tags[:80] if isinstance(t, str)], "torch_dtype": dtype if isinstance(dtype, str) else None}

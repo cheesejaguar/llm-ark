@@ -10,6 +10,13 @@ export interface StorageInfo {
   detail: string;
   path: string;
   mounted: boolean;
+  uid?: number;
+  gid?: number;
+  appdata_writable?: boolean;
+  imports?: boolean;
+  mapping_ok?: boolean;
+  can_enroll?: boolean;
+  permissions_ok?: boolean;
   writable: boolean;
   readable: boolean;
   fs_type: string | null;
@@ -38,7 +45,7 @@ function Mark({ tone }: { tone: 'ok' | 'bad' | 'warn' }) {
 }
 
 export function StorageChecks({ info }: { info: StorageInfo }) {
-  const mountedOk = info.state !== 'not_mounted';
+  const mountedOk = (info.mapping_ok ?? info.mounted) && info.state !== 'not_mounted';
   const existing = !!info.archive_id;
   return (
     <dl className="checks">
@@ -49,6 +56,10 @@ export function StorageChecks({ info }: { info: StorageInfo }) {
         </dt>
         <dd>{mountedOk ? `${info.path} is a mounted share.` : info.detail}</dd>
       </div>
+      {info.uid !== undefined ? <div className="check">
+        <dt><Mark tone={info.appdata_writable ? 'ok' : 'bad'} />Appdata access</dt>
+        <dd>UID {info.uid} · GID {info.gid} · {info.appdata_writable ? 'Catalog writable' : 'Check appdata ownership and write permissions'}</dd>
+      </div> : null}
       <div className="check">
         <dt>
           <Mark tone={info.readable ? 'ok' : 'bad'} />
@@ -58,10 +69,10 @@ export function StorageChecks({ info }: { info: StorageInfo }) {
       </div>
       <div className="check">
         <dt>
-          <Mark tone={info.state === 'read_only' ? 'bad' : info.state === 'ready' ? 'ok' : 'warn'} />
+          <Mark tone={info.permissions_ok === false || info.state === 'read_only' ? 'bad' : info.state === 'ready' || info.permissions_ok ? 'ok' : 'warn'} />
           Writable
         </dt>
-        <dd>{info.state === 'read_only' ? info.detail : info.state === 'ready' ? 'A test write and fsync succeeded just now.' : info.readable ? 'Checked with a test file when you set up the archive.' : 'Not checked yet.'}</dd>
+        <dd>{info.state === 'read_only' ? info.detail : info.state === 'ready' ? 'A test write and fsync succeeded just now.' : info.permissions_ok === false ? 'Grant this container write access to the archive share.' : info.readable ? 'Permissions checked. Setup confirms with a test write.' : 'Not checked yet.'}</dd>
       </div>
       <div className="check">
         <dt>
@@ -228,7 +239,8 @@ export function StorageSetup({ info, onChanged, reload }: { info: StorageInfo; o
             <div className="hint">Shown in the app only. A random identity is also written into the folder so the app can tell this archive apart from any other.</div>
           </div>
           <div className="row">
-            <button className="btn primary" onClick={enroll} disabled={busy || info.state !== 'not_enrolled'}>
+            <button type="button" className="btn" onClick={recheck}>Check again</button>
+            <button className="btn primary" onClick={enroll} disabled={busy || info.state !== 'not_enrolled' || info.can_enroll === false}>
               {busy ? 'Setting up…' : `Use ${info.path} as the archive`}
             </button>
           </div>

@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,6 +40,11 @@ test('first run: admin with setup code, then explicit archive enrollment', async
 });
 
 test('add a public model by URL, confirm the pinned commit, archive it', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (msg) => {
+    if (['error', 'warning'].includes(msg.type())) errors.push(msg.text());
+  });
   await signIn(page, APP, 'app');
   await page.getByRole('link', { name: 'Add model' }).first().click();
   await page.getByLabel('Hugging Face model').fill('https://huggingface.co/acme/toy-llm');
@@ -49,12 +55,31 @@ test('add a public model by URL, confirm the pinned commit, archive it', async (
   await expect(card).toContainText('apache-2.0 (declared)');
   await expect(card).toContainText('Public. No token needed.');
   await expect(card).toContainText('Not saved yet.');
+  await page.getByLabel('Branch, tag or commit').fill('main');
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Archive / })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Look up' }).click();
+  await expect(card).toBeVisible();
+  await page.getByLabel('Hugging Face model').fill('acme/toy-llm');
+  await expect(card).toHaveCount(0);
+  await page.getByRole('button', { name: 'Look up' }).click();
+  await expect(card).toBeVisible();
+  await expect(page).toHaveTitle(/Add model/);
+  await shot(page, 'reviewed-commit');
   await page.getByRole('button', { name: /^Archive / }).click();
   await expect(page).toHaveURL(/\/transfers\/\d+/);
   await expect(page.getByText('Saved and verified.')).toBeVisible({ timeout: 60_000 });
   await page.getByRole('button', { name: 'Open in library' }).click();
+  await expect(page).toHaveURL(/\/library\/acme\/toy-llm\?rev=[0-9a-f]{40}$/);
   await expect(page.getByRole('heading', { name: 'toy-llm', level: 2 })).toBeVisible();
   await expect(page.getByRole('img', { name: /6 verified, 0 missing, 0 damaged/ })).toBeVisible();
+  expect(errors).toEqual([]);
+  await page.goto(APP + '/library/acme/toy-llm?rev=' + '0'.repeat(40));
+  await expect(page.getByText('This revision is no longer in the library.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Verify offline' })).toHaveCount(0);
+  await page.goto(APP + '/settings');
+  await page.getByRole('button', { name: 'Back up catalog now' }).click();
+  await expect(page.getByText(/Latest backup · catalog-/)).toBeVisible();
 });
 
 test('gated model explains how to get access', async ({ page }) => {
@@ -181,4 +206,51 @@ test('archive share offline: the UI stays usable and says nothing was written', 
   if (await again.isVisible().catch(() => false)) await again.click();
   await expect(page.getByText('Archive share missing. No files written.')).toHaveCount(0, { timeout: 20_000 });
   await expect(page.getByLabel('Archive capacity')).toContainText('ready');
+});
+
+test('local collection → offline import → runtime commands and independent export', async ({ page }) => {
+  await signIn(page, APP, 'app');
+  await page.goto(APP + '/add');
+  await page.getByRole('button', { name: 'Local collection' }).click();
+  await page.getByRole('button', { name: 'Scan collection' }).click();
+  await expect(page.getByText('Example weights.gguf')).toBeVisible();
+  await shot(page, 'local-import');
+  await page.getByRole('button', { name: 'Import offline' }).click();
+  await page.getByRole('link', { name: 'Open in library' }).click({ timeout: 30000 });
+  await expect(page.getByText('Local file hashes match.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Check for new revision' })).toHaveCount(0);
+  await page.getByText('Use this model', { exact: true }).click();
+  await page.getByLabel('Archive path on the runtime machine').fill('/mnt/user/Model Archive');
+  await expect(page.locator('pre')).toContainText('ollama create');
+  await page.getByRole('combobox', { name: 'Runtime', exact: true }).selectOption('LM Studio');
+  await expect(page.locator('pre')).toContainText('--copy');
+  await page.getByRole('combobox', { name: 'Runtime', exact: true }).selectOption('llama.cpp');
+  await expect(page.locator('pre')).toContainText("llama-cli -m '/mnt/user/Model Archive/");
+  await page.setViewportSize({width:390, height:844});
+  await noHorizontalOverflow(page);
+  await page.getByText('Use this model', { exact: true }).evaluate(el => el.scrollIntoView());
+  await shot(page, 'runtime-mobile');
+  await page.getByRole('button', { name: 'Export verified copy' }).click();
+  await expect(page.getByText('Exported and verified.')).toBeVisible({ timeout: 30000 });
+});
+
+test('set and pause weekly checks and verify accessibility', async ({ page }) => {
+  await signIn(page, APP, 'app');
+  await page.goto(APP + '/settings');
+  await page.getByRole('combobox', { name: 'Verify all revisions' }).selectOption('weekly');
+  await page.getByRole('combobox', { name: 'Day of week' }).selectOption('2');
+  await page.getByLabel('Pause after the current revision').check();
+  await page.getByRole('button', { name: 'Save maintenance settings' }).click();
+  await expect(page.getByText('Maintenance settings saved')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Day of week' })).toHaveValue('2');
+  await expect(page.getByLabel('Pause after the current revision')).toBeChecked();
+  const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa']).analyze();
+  expect(results.violations.map(item => item.id)).toEqual([]);
+  await page.locator('#maintenance-title').evaluate(el => el.scrollIntoView());
+  await shot(page, 'maintenance');
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.locator('#maintenance-title').evaluate(el => el.scrollIntoView());
+  await shot(page, 'maintenance-mobile');
+  await noHorizontalOverflow(page);
 });

@@ -59,7 +59,7 @@ def verify_password(stored: str | None, password: str) -> bool:
 
 
 def validate_new_credentials(username: str, password: str) -> None:
-    if not USERNAME_RE.match(username or ""):
+    if not USERNAME_RE.fullmatch(username or ""):
         raise AuthError("invalid_username", "Use 2–32 letters, digits, dots, dashes or underscores.")
     if not password or len(password) < MIN_PASSWORD:
         raise AuthError("weak_password", f"Use at least {MIN_PASSWORD} characters.")
@@ -225,7 +225,7 @@ def start_session(
     return token, Session(user_id, username, csrf, hash_token(token), expires)
 
 
-def load_session(db: Database, token: str | None, *, idle: int) -> Session | None:
+def load_session(db: Database, token: str | None, *, idle: int, touch: bool = True) -> Session | None:
     if not token or len(token) > 128:
         return None
     now = time.time()
@@ -239,7 +239,7 @@ def load_session(db: Database, token: str | None, *, idle: int) -> Session | Non
     if row["expires_at"] < now or row["last_seen_at"] < now - idle:
         db.execute("DELETE FROM sessions WHERE token_hash = ?", (row["token_hash"],))
         return None
-    if now - row["last_seen_at"] > 60:
+    if touch and now - row["last_seen_at"] > 60:
         db.execute("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?", (now, row["token_hash"]))
     return Session(row["user_id"], row["username"], row["csrf_token"], row["token_hash"], row["expires_at"])
 

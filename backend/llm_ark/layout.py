@@ -16,8 +16,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import stat
 import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -41,13 +43,13 @@ def validate_repo_id(repo_id: str) -> tuple[str, str]:
         raise LayoutError("A model ID looks like owner/name.")
     owner, name = repo_id.split("/")
     for part in (owner, name):
-        if not _REPO_PART.match(part) or ".." in part or "--" in part or part.endswith(".git"):
+        if not _REPO_PART.fullmatch(part) or ".." in part or "--" in part or part.endswith(".git"):
             raise LayoutError("That is not a valid Hugging Face model ID.")
     return owner, name
 
 
 def validate_commit(commit: str) -> str:
-    if not isinstance(commit, str) or not _COMMIT.match(commit):
+    if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
         raise LayoutError("A commit is 40 lowercase hex characters.")
     return commit
 
@@ -55,7 +57,7 @@ def validate_commit(commit: str) -> str:
 def validate_revision(revision: str) -> str:
     if (
         not isinstance(revision, str)
-        or not _REVISION.match(revision)
+        or not _REVISION.fullmatch(revision)
         or ".." in revision
         or revision.startswith("/")
         or revision.endswith("/")
@@ -100,8 +102,10 @@ def safe_child(base: Path, rel: str) -> Path:
     if not rel or "\x00" in rel or "\\" in rel:
         raise LayoutError(f"unsafe path: {rel!r}")
     pure = PurePosixPath(rel)
-    if pure.is_absolute() or any(part in {"", ".", ".."} for part in pure.parts):
+    if pure.is_absolute() or any(part in {"", ".", ".."} for part in rel.split("/")):
         raise LayoutError(f"unsafe path: {rel!r}")
+    if base.is_symlink():
+        raise LayoutError("base folder is a symlink")
     current = base
     for part in pure.parts:
         current = current / part
@@ -135,20 +139,71 @@ def fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def write_json_atomic(path: Path, payload: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    data = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+@contextmanager
+def directory_fd(path: Path, *, parent: int | None = None):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
     try:
-        view = memoryview(data)
-        while view:
-            written = os.write(fd, view)
-            view = view[written:]
-        os.fsync(fd)
+        yield fd
     finally:
         os.close(fd)
-    os.replace(tmp, path)
-    fsync_dir(path.parent)
+
+
+@contextmanager
+def atomic_output(folder: int, name: str, *, mode: int = 0o600):
+    """Create, publish and clean up relative to one open folder, even if its path changes."""
+    tmp = f".{secrets.token_hex(16)}.partial"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, name, src_dir_fd=folder, dst_dir_fd=folder)
+        with suppress(OSError):
+            os.fsync(folder)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=folder)
+        raise
+
+
+def write_atomic(path: Path, data: bytes, *, mode: int = 0o644) -> None:
+    with directory_fd(path.parent) as folder, atomic_output(folder, path.name, mode=mode) as handle:
+        handle.write(data)
+
+
+def write_json_atomic(path: Path, payload: dict) -> None:
+    write_atomic(path, (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def open_regular(path: Path, *, append: bool = False):
+    """Open a leaf without following links or waiting on a FIFO on a shared volume."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT if append else os.O_RDONLY
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (append and info.st_nlink != 1):
+            raise LayoutError(f"Expected a regular file at {path.name}")
+        return os.fdopen(fd, "ab" if append else "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_json(path: Path, limit: int = 1024 * 1024) -> dict:
+    with open_regular(path) as handle:
+        if os.fstat(handle.fileno()).st_size > limit:
+            raise LayoutError(f"{path.name} is too large")
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise LayoutError(f"{path.name} is too large")
+    try:
+        result = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise LayoutError(f"{path.name} is not valid JSON") from exc
+    if not isinstance(result, dict):
+        raise LayoutError(f"{path.name} must contain a JSON object")
+    return result
 
 
 @dataclass
@@ -200,6 +255,7 @@ class SnapshotManifest:
             "archive_id": self.archive_id,
             "published_at": self.published_at,
             "source": {
+                "kind": "local" if self.partial else "hub",
                 "hub": self.hub_endpoint,
                 "resolved_at": self.resolved_at,
                 "last_modified": self.last_modified,
@@ -208,12 +264,13 @@ class SnapshotManifest:
                 "private": self.private,
             },
             "evidence": {
-                "upstream": "Hub file list, sizes, LFS SHA-256 and git blob IDs from repo_info at the resolved commit",
+                "upstream": ("Local file set only. No claim of repository completeness." if self.partial else
+                             "Hub file list, sizes, LFS SHA-256 and git blob IDs from repo_info at the resolved commit"),
                 "local_verified_at": self.verified_at,
                 "local_method": self.verify_method,
                 "note": "A checksum match proves file integrity, not model quality or runtime compatibility.",
             },
-            "upstream_engine": {
+            "upstream_engine": {} if self.partial else {
                 "name": "model-mirror-cli",
                 "version": self.upstream_version,
                 "state_files": [
@@ -238,26 +295,46 @@ class SnapshotManifest:
         }
 
 
-def read_manifest(snapshot_dir: Path) -> SnapshotManifest:
-    path = snapshot_dir / MANIFEST_NAME
+def read_manifest(snapshot_dir: Path, *, repo_id: str | None = None, commit: str | None = None,
+                  archive_id: str | None = None) -> SnapshotManifest:
     try:
-        if path.stat().st_size > 64 * 1024 * 1024:
-            raise LayoutError("manifest is unreasonably large")
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise LayoutError(f"no {MANIFEST_NAME} in {snapshot_dir}") from exc
-    except json.JSONDecodeError as exc:
-        raise LayoutError(f"{MANIFEST_NAME} is not valid JSON") from exc
+        data = read_json(safe_child(snapshot_dir, MANIFEST_NAME), 64 * 1024 * 1024)
+        manifest = _parse_manifest(data)
+    except LayoutError:
+        raise
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
+        raise LayoutError(f"Missing or invalid {MANIFEST_NAME} in {snapshot_dir.name}") from exc
+    if (repo_id is not None and manifest.repo_id != repo_id
+            or commit is not None and manifest.resolved_commit != commit
+            or archive_id is not None and manifest.archive_id != archive_id):
+        raise LayoutError("The snapshot manifest does not match the expected repository, commit or archive.")
+    return manifest
+
+
+def _parse_manifest(data: dict) -> SnapshotManifest:
     if data.get("schema") != MANIFEST_SCHEMA or data.get("version") != MANIFEST_VERSION:
         raise LayoutError(f"unsupported manifest schema {data.get('schema')!r} v{data.get('version')!r}")
     owner, name = validate_repo_id(str(data["repo_id"]))
     commit = validate_commit(str(data["resolved_commit"]))
     if data.get("payload_dir") != payload_rel(owner, name):
         raise LayoutError("manifest payload_dir does not match its repo")
+    local = data.get("requested_revision") == ":local:"
+    if local != bool(data.get("partial")) or (local and (
+        owner != "local-ark" or data["source"].get("kind") != "local" or data["source"].get("hub") != "local"
+    )):
+        raise LayoutError("Invalid local snapshot provenance")
+    if not isinstance(data.get("files"), list) or not data["files"]:
+        raise LayoutError("Expected a snapshot with at least one file.")
     files = []
     seen = set()
     for item in data.get("files", []):
-        rel = str(item["path"])
+        rel = item["path"]
+        if (not isinstance(rel, str) or type(item["size"]) is not int or item["size"] < 0
+                or not re.fullmatch("[0-9a-f]{64}", item["sha256"])):
+            raise LayoutError("Invalid file record in manifest")
+        for field, length in (("hub_lfs_sha256", 64), ("hub_blob_id", 40), ("git_blob_sha1", 40)):
+            if item.get(field) is not None and not re.fullmatch(f"[0-9a-f]{{{length}}}", item[field]):
+                raise LayoutError(f"Invalid {field} in manifest")
         _validate_rel(rel)
         if rel in seen:
             raise LayoutError(f"duplicate file in manifest: {rel}")
@@ -275,6 +352,15 @@ def read_manifest(snapshot_dir: Path) -> SnapshotManifest:
     source = data.get("source") or {}
     evidence = data.get("evidence") or {}
     created = data.get("created_by") or {}
+    total = sum(f.size for f in files)
+    if total >= 2**63 or data.get("totals") != {"files": len(files), "bytes": total}:
+        raise LayoutError("Snapshot file list does not match the recorded totals")
+    for field in ("resolved_at", "last_modified", "license_declared"):
+        if source.get(field) is not None and not isinstance(source[field], str):
+            raise LayoutError(f"Invalid {field} in manifest")
+    job_id = created.get("job_id")
+    if job_id is not None and (type(job_id) is not int or not 0 < job_id < 2**63):
+        raise LayoutError("Invalid job ID in manifest")
     return SnapshotManifest(
         repo_id=f"{owner}/{name}",
         resolved_commit=commit,
@@ -302,6 +388,8 @@ def _validate_rel(rel: str) -> None:
     """Syntax-only check of a payload path (filesystem state is judged by verification, not parsing)."""
     from model_mirror.payload import PayloadPathError, validate_payload_path
 
+    if rel == ".":
+        raise LayoutError("Invalid payload path")
     try:
         validate_payload_path(rel)
     except PayloadPathError as exc:
@@ -313,11 +401,11 @@ def iso_now() -> str:
 
 
 def parse_iso(value: str | None) -> float | None:
-    if not value:
+    if not value or not isinstance(value, str):
         return None
     from datetime import datetime
 
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    except (ValueError, OSError, OverflowError):
         return None

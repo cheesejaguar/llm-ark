@@ -17,14 +17,14 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, catalog
+from . import __version__, catalog, maintenance
 from .db import Database
 from .events import Broker
 from .hub import token_source
 from .layout import read_manifest, safe_child, staging_key, staging_root, validate_repo_id
 from .redact import redact
 from .settings import Settings
-from .storage import ArchiveStatus, WriterLock, ensure_control_dirs, inspect_archive
+from .storage import ArchiveStatus, WriterLock, inspect_archive, valid_export_dir
 
 log = logging.getLogger("llm_ark.supervisor")
 
@@ -34,7 +34,7 @@ PHASE_LOG = {
     "verifying": "Reading every byte back from disk and checking its hashes.",
     "publishing": "Saving: moving the verified snapshot into place in one step.",
     "preparing": "Preparing a repair copy beside the saved one (hard links, no extra space).",
-    "copying": "Copying files to the export folder.",
+    "copying": "Copying files into a separate folder for verification.",
 }
 
 
@@ -71,25 +71,16 @@ class Supervisor:
             if not refresh and self._status is not None and time.time() - self._status_at < 10:
                 return self._status
             expected = self.expected_archive_id()
-            held_elsewhere = False
-            if expected and self.writer_lock.handle is None:
-                try:
-                    held_elsewhere = self.writer_lock.held_elsewhere()
-                except OSError:
-                    held_elsewhere = False
+            # Healthy idle heartbeats check identity and access without fsync or mkdir.
+            probe = refresh or not self.writer_lock.owns_current_lock()
             status = inspect_archive(
                 self.settings.archive_dir,
                 expected,
                 allow_non_mount=self.settings.allow_non_mount_archive,
-                lock_held_elsewhere=held_elsewhere,
+                writer_lock=self.writer_lock,
+                probe_write=probe,
             )
-            if status.state == "ready":
-                ensure_control_dirs(self.settings.archive_dir)
-                if not self.writer_lock.acquire():
-                    status = inspect_archive(self.settings.archive_dir, expected,
-                                             allow_non_mount=self.settings.allow_non_mount_archive,
-                                             lock_held_elsewhere=True)
-            elif status.state in {"not_mounted", "marker_missing", "wrong_archive", "unreadable"}:
+            if not status.can_write:
                 self.writer_lock.release()
             previous = self._status.state if self._status else None
             self._status, self._status_at = status, time.time()
@@ -104,7 +95,7 @@ class Supervisor:
         status = self.storage(refresh=True)
         if status.can_read and self.expected_archive_id():
             try:
-                self.last_reconcile = catalog.reconcile(self.db, self.settings.archive_dir)
+                self.last_reconcile = catalog.reconcile(self.db, self.settings.archive_dir, writable=status.can_write)
             except OSError as exc:
                 log.warning("reconcile skipped: %s", exc)
             threading.Thread(target=self._backfill_taxonomy, name="llm-ark-taxonomy", daemon=True).start()
@@ -181,7 +172,7 @@ class Supervisor:
                     return {"job": catalog.job_dict(self.db, again["id"]), "created": False}
             raise
         self._log(job_id, f"Queued {kind} of {repo_id}" + (f" at {commit[:12]}" if commit else ""))
-        if kind in {"archive", "repair"}:
+        if kind in {"archive", "repair"} and not payload.get("local"):
             path, source = token_source(self.settings)
             self._log(job_id, "Using the saved read-only Hugging Face token." if path else
                       "No Hugging Face token configured; using public access.")
@@ -195,7 +186,12 @@ class Supervisor:
             raise JobError("not_found", "No such job.", 404)
         now = time.time()
         if job["state"] == "queued":
-            self.db.execute("UPDATE jobs SET state='canceled', finished_at=?, updated_at=? WHERE id=?", (now, now, job_id))
+            canceled = self.db.execute(
+                "UPDATE jobs SET state='canceled', finished_at=?, updated_at=? WHERE id=? AND state='queued'",
+                (now, now, job_id),
+            )
+            if not canceled.rowcount:
+                return self.cancel(job_id)  # the worker claimed it first
             self._log(job_id, "Canceled before it started.")
             self.broker.publish("job", job_id=job_id, state="canceled", repo_id=job["repo_id"])
             return catalog.job_dict(self.db, job_id)
@@ -225,7 +221,7 @@ class Supervisor:
                 raise JobError("already_saved", "This revision is already saved.")
         now = time.time()
         self.db.execute(
-            "UPDATE jobs SET state='queued', phase=NULL, error_code=NULL, error_message=NULL, cancel_requested=0, "
+            "UPDATE jobs SET state='queued', phase=NULL, error_code=NULL, error_message=NULL, result=NULL, cancel_requested=0, "
             "attempts=attempts+1, finished_at=NULL, rate_bps=NULL, eta_seconds=NULL, updated_at=? WHERE id=?",
             (now, job_id),
         )
@@ -256,7 +252,7 @@ class Supervisor:
 
     # main loop ---------------------------------------------------------------------------------
     def _loop(self) -> None:
-        last_backup = 0.0
+        last_backup = last_prune = 0.0
         while not self._stop.is_set():
             self._wake.wait(timeout=5)
             self._wake.clear()
@@ -266,15 +262,22 @@ class Supervisor:
                 status = self.storage()
                 job = self._next_job(status)
                 if job is not None:
-                    self._run(job)
-                    self._wake.set()
-                elif time.time() - last_backup > 24 * 3600:
-                    last_backup = time.time()
+                    fresh = self.storage(refresh=True)
+                    if fresh.can_write or (job["kind"] == "verify" and fresh.can_read):
+                        self._run(job)
+                        self._wake.set()
+                    continue
+                now = time.time()
+                if now - last_prune > 24 * 3600:
+                    last_prune = now
                     pruned = self.prune_logs()
                     if pruned:
                         log.info("pruned %s job log lines older than %s days", pruned, self.settings.log_retention_days)
-                    if status.can_write:
-                        self._backup_catalog()
+                # A missing or read-only share must not use up today's backup.
+                if status.can_write and now - last_backup > 24 * 3600:
+                    last_backup = now
+                    self._backup_catalog()
+                maintenance.tick(self, status)
             except Exception:  # pragma: no cover - keep the supervisor alive
                 log.exception("supervisor iteration failed")
                 time.sleep(2)
@@ -291,13 +294,17 @@ class Supervisor:
     def _next_job(self, status: ArchiveStatus):
         if not self.expected_archive_id():
             return None
-        for job in self.db.query("SELECT * FROM jobs WHERE state = 'queued' ORDER BY id"):
-            if job["kind"] in WRITE_KINDS and not status.can_write:
-                continue
-            if job["kind"] == "verify" and not status.can_read:
-                continue
-            return job
-        return None
+        if not status.can_read:
+            return None
+        # On restart a scheduled job may have been interrupted outside its window.
+        # Leave that check queued without holding up manual work.
+        blocked = 0
+        if not maintenance.allowed(self.db):
+            blocked = self.db.get_setting("sweep", {}).get("job", 0)
+        return self.db.one(
+            "SELECT * FROM jobs WHERE state='queued' AND (? OR kind='verify') AND id!=? ORDER BY id LIMIT 1",
+            (status.can_write, blocked),
+        )
 
     def _child_env(self, token_path: Path | None) -> dict:
         runtime = self.settings.runtime_dir
@@ -326,7 +333,8 @@ class Supervisor:
 
     def _spec(self, job) -> dict:
         plan = json.loads(job["plan"] or "{}")
-        token_path, _ = token_source(self.settings)
+        online = job["kind"] in {"archive", "repair"} and not plan.get("local")
+        token_path, _ = token_source(self.settings) if online else (None, None)
         spec = {
             "op": job["kind"],
             "job_id": job["id"],
@@ -346,35 +354,47 @@ class Supervisor:
         extra = plan.pop("extra", {}) if isinstance(plan, dict) else {}
         if job["kind"] == "archive":
             spec["plan"] = plan
+            if plan.get("import_sources"):
+                from .collections_local import available
+
+                if not available(self.settings):
+                    raise JobError("missing_import", "Reconnect the read-only collection and retry.")
+                spec["import_dir"] = str(self.settings.import_dir)
         else:
-            snap = self.db.one("SELECT rel_path, verify_details FROM snapshots WHERE id = ?", (job["snapshot_id"],))
+            snap = self.db.one("SELECT rel_path, verify_details FROM snapshots WHERE id = ? AND state='complete'",
+                               (job["snapshot_id"],))
             if snap is None:
                 raise JobError("snapshot_gone", "The snapshot for this job no longer exists in the catalog.")
             spec["snapshot_rel"] = snap["rel_path"]
+            if job["kind"] == "verify":
+                spec["record"] = self.writer_lock.owns_current_lock()
             if job["kind"] == "repair":
                 details = json.loads(snap["verify_details"] or "{}")
                 spec["problem_paths"] = [p["path"] for p in details.get("problems", [])]
                 spec["quarantine_name"] = f"repair-replaced-j{job['id']}"
             if job["kind"] == "export":
-                if self.settings.export_dir is None:
+                if not valid_export_dir(self.settings):
                     raise JobError("export_disabled", "No export folder is configured.")
                 spec["export_dir"] = str(self.settings.export_dir)
+                spec["allow_non_mount"] = self.settings.allow_non_mount_archive
         spec.update(extra or {})
         return spec, token_path
 
     def _run(self, job) -> None:
         job_id = job["id"]
         now = time.time()
+        claimed = self.db.execute(
+            "UPDATE jobs SET state='running', phase='starting', started_at=COALESCE(started_at, ?), updated_at=?, "
+            "cancel_requested=0 WHERE id=? AND state='queued'",
+            (now, now, job_id),
+        )
+        if not claimed.rowcount:
+            return
         try:
             spec, token_path = self._spec(job)
         except JobError as exc:
             self._finish(job_id, "failed", code=exc.code, message=exc.message)
             return
-        self.db.execute(
-            "UPDATE jobs SET state='running', phase='starting', started_at=COALESCE(started_at, ?), updated_at=?, "
-            "cancel_requested=0 WHERE id=?",
-            (now, now, job_id),
-        )
         self.broker.publish("job", job_id=job_id, state="running", repo_id=job["repo_id"], kind=job["kind"])
         argv = [self.settings.worker_python, "-I", "-m", "llm_ark.runner"]
         try:
@@ -395,6 +415,8 @@ class Supervisor:
             return
         with self._lock:
             self._current = (job_id, proc)
+        if self._stop.is_set() or self.db.one("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,))[0]:
+            self._terminate(proc)
         stderr_lines: list[str] = []
         stderr_thread = threading.Thread(target=self._drain_stderr, args=(proc, job_id, stderr_lines), daemon=True)
         stderr_thread.start()
@@ -414,7 +436,7 @@ class Supervisor:
                 continue
             kind = msg.get("type")
             if kind == "phase":
-                updates = {"phase": msg["phase"]}
+                updates = {"phase": msg["phase"], "rate_bps": None, "eta_seconds": None}
                 if msg.get("bytes_total") is not None:
                     updates["bytes_total"] = msg["bytes_total"]
                 if msg.get("files_total") is not None:
@@ -446,6 +468,15 @@ class Supervisor:
         with self._lock:
             self._current = None
         cancel_requested = bool(self.db.one("SELECT cancel_requested FROM jobs WHERE id=?", (job_id,))["cancel_requested"])
+        if self._stop.is_set() and not cancel_requested and (outcome is None or outcome["type"] == "cancelled"):
+            self.db.execute("UPDATE jobs SET state='queued', phase=NULL, attempts=attempts+1, updated_at=? WHERE id=?",
+                            (time.time(), job_id))
+            self._log(job_id, "Paused for shutdown. This job will resume on restart.")
+            return
+        if outcome is None or outcome["type"] == "cancelled":
+            # Reconcile before exposing a terminal state to pollers or allowing Retry.
+            if self._after_crash(job):
+                return
         if outcome is None:
             if cancel_requested:
                 self._finish(job_id, "canceled", message="Stopped. Downloaded data is kept in staging so it can resume.")
@@ -454,7 +485,6 @@ class Supervisor:
                 self._finish(job_id, "failed", code="worker_crashed",
                              message=f"The worker stopped unexpectedly (exit {proc.returncode}). Nothing was published "
                              f"unless the library shows it. {tail}".strip())
-                self._after_crash(job)
             return
         if outcome["type"] == "cancelled":
             self._finish(job_id, "canceled", message=outcome.get("message"))
@@ -464,6 +494,11 @@ class Supervisor:
             message = outcome.get("message", "Failed.")
             if outcome.get("hint"):
                 message = f"{message} {outcome['hint']}"
+            if job["kind"] == "verify" and outcome.get("code") in {"unsafe_path", "manifest_mismatch", "invalid_metadata"}:
+                self.db.execute(
+                    "UPDATE snapshots SET verify_origin=NULL, verify_result=NULL, verified_at=NULL, verify_details=NULL, "
+                    "verify_ok=NULL, verify_missing=NULL, verify_damaged=NULL WHERE id=?", (job["snapshot_id"],),
+                )
             self._finish(job_id, "failed", code=outcome.get("code"), message=message,
                          result={"details": details} if details else None)
             return
@@ -475,12 +510,29 @@ class Supervisor:
             return
         self._finish(job_id, "succeeded", result=outcome)
 
-    def _after_crash(self, job) -> None:
-        if job["kind"] == "archive":
-            try:
-                catalog.reconcile(self.db, self.settings.archive_dir)
-            except OSError:
-                pass
+    def _after_crash(self, job) -> bool:
+        if job["kind"] not in {"archive", "repair"}:
+            return False
+        try:
+            if not self.storage(refresh=True).can_write:
+                return False
+            # No I/O across unrelated snapshots for an interrupted transfer.
+            archive = self.settings.archive_dir
+            if job["kind"] == "archive":
+                rel = f"snapshots/{job['repo_id']}/{job['commit_sha']}"
+                if not safe_child(archive, rel).is_dir():
+                    return False
+            elif not (staging_root(archive) / f"{job['staging_key']}.swap.json").exists():
+                return False
+            catalog.reconcile(self.db, archive, interrupted_id=job["id"])
+            result = self.db.one("SELECT state FROM jobs WHERE id=?", (job["id"],))
+            if result["state"] != "running":
+                self.broker.publish("job", job_id=job["id"], state=result["state"], repo_id=job["repo_id"])
+                self.broker.publish("library")
+                return True
+        except (OSError, ValueError) as exc:
+            log.warning("Could not reconcile interrupted job %s: %s", job["id"], exc)
+        return False
 
     def _apply_result(self, job, outcome: dict) -> None:
         archive = self.settings.archive_dir
@@ -489,9 +541,8 @@ class Supervisor:
             if not outcome.get("published"):
                 raise JobError("not_published", "The worker did not publish a snapshot.")
             snapshot_dir = safe_child(archive, outcome["snapshot_rel"])
-            manifest = read_manifest(snapshot_dir)  # trust the bytes on disk, not the child's word
-            if manifest.resolved_commit != job["commit_sha"] or manifest.repo_id != job["repo_id"]:
-                raise JobError("manifest_mismatch", "The published manifest does not match the job.")
+            manifest = read_manifest(snapshot_dir, repo_id=job["repo_id"], commit=job["commit_sha"],
+                                     archive_id=self.expected_archive_id())
             plan = json.loads(job["plan"] or "{}")
             snap_id = catalog.record_snapshot(self.db, manifest, outcome["snapshot_rel"], origin="local",
                                               verify_summary=outcome.get("verify"), job_id=job["id"])
@@ -519,9 +570,11 @@ class Supervisor:
         now = time.time()
         self.db.execute(
             "UPDATE jobs SET state=?, phase=?, error_code=?, error_message=?, result=?, finished_at=?, updated_at=?, "
-            "rate_bps=NULL, eta_seconds=NULL WHERE id=?",
+            "rate_bps=NULL, eta_seconds=NULL, "
+            "bytes_done=CASE WHEN ?='succeeded' THEN COALESCE(bytes_total,bytes_done) ELSE bytes_done END, "
+            "files_done=CASE WHEN ?='succeeded' THEN COALESCE(files_total,files_done) ELSE files_done END WHERE id=?",
             (state, "done" if state == "succeeded" else None, code, message,
-             json.dumps(result) if result is not None else None, now, now, job_id),
+             json.dumps(result) if result is not None else None, now, now, state, state, job_id),
         )
         level = "info" if state == "succeeded" else ("warning" if state == "canceled" else "error")
         self._log(job_id, {"succeeded": "Finished.", "canceled": message or "Stopped."}.get(state, message or "Failed."),
@@ -530,6 +583,8 @@ class Supervisor:
         self.broker.publish("job", job_id=job_id, state=state, repo_id=job["repo_id"], kind=job["kind"],
                             error_code=code)
         self.broker.publish("library", repo_id=job["repo_id"])
+        if job["kind"] == "verify" and (state == "failed" or (result or {}).get("verify", {}).get("ok") is False):
+            maintenance.notify(self.db, self.settings, f"Integrity check needs attention for {job['repo_id']} (job {job_id}).")
 
     def _update(self, job_id: int, **fields) -> None:
         if not fields:

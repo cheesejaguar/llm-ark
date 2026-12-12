@@ -256,7 +256,9 @@ def test_child_never_receives_token_in_argv(ready_ark, hub, monkeypatch, toy_rep
     assert "HF_TOKEN" not in seen["env"]
 
 
-def test_netguard_policy():
+def test_netguard_policy(monkeypatch):
+    monkeypatch.setattr("llm_ark.netguard.socket.getaddrinfo",
+                        lambda *args, **kwargs: [(None, None, None, "", ("1.1.1.1", 443))])
     import httpx
 
     from llm_ark.netguard import BlockedDestination, make_guard
@@ -272,10 +274,16 @@ def test_netguard_policy():
                 "https://localhost/x", "https://169.254.169.254/latest"):
         with pytest.raises(BlockedDestination):
             check(bad)
+    with pytest.raises(BlockedDestination):
+        check("https://huggingface.co:8443/api/models/x")
     req = check("https://cdn-lfs.hf.co/x", {"authorization": "Bearer hf_secret_value_123"})
     assert "authorization" not in req.headers, "tokens are only sent to the Hub host itself"
     req = check("https://huggingface.co/api/models/x", {"authorization": "Bearer hf_secret_value_123"})
     assert req.headers["authorization"].startswith("Bearer")
+    monkeypatch.setattr("llm_ark.netguard.socket.getaddrinfo",
+                        lambda *args, **kwargs: [(None, None, None, "", ("100.64.0.1", 443))])
+    with pytest.raises(BlockedDestination):
+        check("https://huggingface.co/api/models/x")
 
 
 def test_redaction():
@@ -284,3 +292,70 @@ def test_redaction():
     register_secret("hf_abcdefghijklmnopqrstuvwxyz0123")
     text = redact("token hf_abcdefghijklmnopqrstuvwxyz0123 Authorization: Bearer abc.def.ghi ?X-Amz-Signature=xyz&a=1")
     assert "hf_abc" not in text and "abc.def.ghi" not in text and "xyz" not in text
+
+
+def test_form_validation_never_echoes_secrets(ark):
+    secret = "hf_" + "A" * 500
+    for response in (ark.req("PUT", "/api/token", json={"token": secret}),
+                     ark.post("/api/auth/login", json={"username": "admin", "password": secret})):
+        assert response.status_code == 422
+        assert secret not in response.text
+        assert response.json()["error"]["code"] == "invalid_input"
+    oversized = ark.post("/api/auth/login", json={"password": "x" * 20000})
+    assert oversized.status_code == 413
+
+
+def test_ambiguous_token_roles_are_not_saved(ready_ark, hub):
+    for access in ({}, {"role": "admin"}, {"role": "fineGrained"}):
+        hub.tokens[GOOD_TOKEN] = {"name": "alice", "auth": {"accessToken": access}}
+        r = ready_ark.req("PUT", "/api/token", json={"token": GOOD_TOKEN})
+        assert r.status_code == 400 and r.json()["error"]["code"] == "unknown_token_role"
+        assert not ready_ark.get("/api/token").json()["configured"]
+
+
+def test_storage_read_only_session_check_does_not_extend_idle_timeout(ark):
+    from llm_ark.auth import load_session
+
+    db = ark.state.db
+    db.execute("UPDATE sessions SET last_seen_at=last_seen_at-3600")
+    before = db.one("SELECT last_seen_at FROM sessions")[0]
+    assert load_session(db, ark.client.cookies.get("ark_session"), idle=7200, touch=False)
+    assert db.one("SELECT last_seen_at FROM sessions")[0] == before
+
+
+def test_no_partial_queue_for_invalid_batch(ready_ark, toy_repo):
+    ready_ark.archive("acme/toy-llm")
+    response = ready_ark.post("/api/verify-many", json={"repo_ids": ["acme/toy-llm", "invalid"]})
+    assert response.status_code == 400
+    assert not ready_ark.state.db.one("SELECT 1 FROM jobs WHERE kind='verify'")
+
+
+def test_private_release_not_sent_to_discover(ready_ark, hub):
+    from llm_ark.discover import channel_fetches
+
+    hub.tokens[GOOD_TOKEN] = {"name": "alice", "auth": {"accessToken": {"role": "read"}}}
+    ready_ark.req("PUT", "/api/token", json={"token": GOOD_TOKEN})
+    private = hub.add_repo("acme/hidden", private=True, allowed_tokens={GOOD_TOKEN})
+    private.add_commit(tiny_model_files("hidden"))
+    assert ready_ark.archive("acme/hidden")[1]["state"] == "succeeded"
+    assert not channel_fetches(ready_ark.state.db, "quantizations")
+
+
+def test_archive_confirmation_rechecks_free_space(ready_ark, toy_repo, monkeypatch):
+    preview = ready_ark.resolve("acme/toy-llm")
+    monkeypatch.setattr("llm_ark.storage._space", lambda path: (10**12, 0))
+    error = ready_ark.confirm(preview["preview_id"], expect=409)
+    assert error["error"]["code"] == "insufficient_space"
+    assert ready_ark.get("/api/jobs").json()["jobs"] == []
+
+
+def test_readme_and_metadata_reject_links(ready_ark, toy_repo, dirs):
+    commit = ready_ark.archive("acme/toy-llm")[0]["resolved_commit"]
+    snapshot = dirs["archive"] / "snapshots/acme/toy-llm" / commit
+    manifest = snapshot / "llm-ark.json"
+    actual = manifest.rename(dirs["export"] / "record")
+    manifest.symlink_to(actual)
+    url = f"/api/models/acme/toy-llm/snapshots/{commit}"
+    assert ready_ark.get(url + "/readme").status_code == 400
+    assert ready_ark.get(url + "/files").status_code == 400
+    assert ready_ark.get("/api/storage/inspect").json()["errors"]

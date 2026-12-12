@@ -34,12 +34,13 @@ def _host_allowed(host: str) -> bool:
 def _addresses_public(host: str, port: int) -> bool:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except socket.gaierror:
-        return True  # let the real connect fail with a DNS error the user can understand
+    except socket.gaierror as exc:
+        raise httpx.ConnectError("Could not resolve the Hugging Face host") from exc
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
         if (
-            address.is_private
+            not address.is_global
+            or address.is_private
             or address.is_loopback
             or address.is_link_local
             or address.is_multicast
@@ -47,7 +48,7 @@ def _addresses_public(host: str, port: int) -> bool:
             or address.is_unspecified
         ):
             return False
-    return True
+    return bool(infos)
 
 
 def make_guard(hub_endpoint: str):
@@ -58,10 +59,12 @@ def make_guard(hub_endpoint: str):
     def guard(request: httpx.Request) -> None:
         url = request.url
         host = (url.host or "").lower()
-        if dev_loopback and host == hub_host and url.port == hub.port:
+        if dev_loopback and url.scheme == hub.scheme and host == hub_host and url.port == hub.port:
             return
         if url.scheme != "https":
             raise BlockedDestination(f"blocked non-HTTPS request to {host}", request=request)
+        if url.port not in (None, 443):
+            raise BlockedDestination(f"blocked nonstandard HTTPS port for {host}", request=request)
         if not _host_allowed(host):
             raise BlockedDestination(f"blocked request to non-Hugging Face host {host}", request=request)
         if not _addresses_public(host, url.port or 443):

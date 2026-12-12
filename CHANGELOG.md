@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 — 2026-12-11
+
+- Import file sets offline from read-only collections or reuse them when saving a complete Hub revision.
+- Reuse matching bytes with independent copy-on-write clones where supported.
+- Schedule verification and opt into alerts, followed-lab checks and external notifications.
+- Generate local runtime commands, export verified copies and check Unraid storage permissions.
+- Harden filesystem writes, improve interruption recovery and reduce catalog and idle disk overhead.
+- Shared catalog backups omit login records and notification settings. Protect previous backups.
+  Save a private pre-upgrade backup before the schema migration.
+
 ## 0.1.0 — 2026-12-11
 
 First release candidate. Not yet validated on real Unraid hardware.

@@ -162,6 +162,75 @@ def test_offline_restore_into_empty_appdata(make_ark, toy_repo, dirs, hub, tmp_p
     model = second.get("/api/library").json()["models"][0]
     assert model["revisions"] == 2 and model["status"] == "unverified"
     for commit in (c1, c2):
+        files = second.get(f"/api/models/acme/toy-llm/snapshots/{commit}/files").json()["files"]
+        assert all(f["status"] == "unchecked" for f in files)
         v = second.run_job("verify", "acme/toy-llm", commit)
         assert v["state"] == "succeeded" and v["result"]["verify"]["ok"], v
     assert second.get("/api/library").json()["models"][0]["status"] == "intact"
+
+
+def test_purging_old_copy_preserves_new_download_and_siblings(ready_ark, toy_repo, dirs):
+    commit = ready_ark.archive("acme/toy-llm")[0]["resolved_commit"]
+    url = f"/api/models/acme/toy-llm/snapshots/{commit}"
+    q = ready_ark.post(f"{url}/quarantine", json={"confirm_commit": commit}).json()
+    sibling = (dirs["archive"] / q["path"]).parent / "unrelated.txt"
+    sibling.write_text("keep")
+    assert ready_ark.archive("acme/toy-llm")[1]["state"] == "succeeded"
+    result = ready_ark.post(f"/api/quarantine/{q['quarantine_id']}/purge",
+                            json={"confirm": f"acme/toy-llm@{commit[:7]}"})
+    assert result.status_code == 200
+    assert sibling.read_text() == "keep"
+    assert ready_ark.get("/api/library").json()["models"][0]["revisions"] == 1
+    assert ready_ark.run_job("verify", "acme/toy-llm", commit)["result"]["verify"]["ok"]
+
+
+def test_malformed_or_mismatched_manifest_never_verifies(ready_ark, toy_repo, dirs):
+    commit = ready_ark.archive("acme/toy-llm")[0]["resolved_commit"]
+    snapshot = dirs["archive"] / "snapshots/acme/toy-llm" / commit
+    path = snapshot / "llm-ark.json"
+    original = json.loads(path.read_text())
+    for bad in ([], {}, {"schema": original["schema"], "version": 1}, {**original, "files": []},
+                {**original, "archive_id": "other"}, {**original, "partial": True},
+                {**original, "files": original["files"][1:]}):
+        path.write_text(json.dumps(bad))
+        inspect = ready_ark.get("/api/storage/inspect").json()
+        assert inspect["errors"] and not inspect["snapshots"]
+    path.write_text(json.dumps({**original, "resolved_commit": "a" * 40}))
+    job = ready_ark.run_job("verify", "acme/toy-llm", commit)
+    assert job["state"] == "failed" and job["error_code"] == "unsafe_path"
+    assert ready_ark.get("/api/library").json()["models"][0]["status"] == "unverified"
+    path.write_text(json.dumps(original))
+    upstream = payload(dirs, "acme/toy-llm", commit) / ".model-mirror/snapshot.json"
+    data = json.loads(upstream.read_text())
+    data["files"].pop()
+    upstream.write_text(json.dumps(data))
+    job = ready_ark.run_job("verify", "acme/toy-llm", commit)
+    assert job["state"] == "failed" and job["error_code"] == "manifest_mismatch"
+
+
+def test_export_preserves_preexisting_partial_folder(make_ark, toy_repo, dirs):
+    ark = make_ark({"LLM_ARK_EXPORT_DIR": str(dirs["export"])})
+    ark.setup_admin()
+    ark.enroll()
+    commit = ark.archive("acme/toy-llm")[0]["resolved_commit"]
+    partial = dirs["export"] / f".partial-acme--toy-llm--{commit[:12]}"
+    partial.mkdir()
+    (partial / "keep").write_text("unrelated")
+    job = ark.run_job("export", "acme/toy-llm", commit)
+    assert job["state"] == "failed" and job["error_code"] == "export_exists"
+    assert (partial / "keep").read_text() == "unrelated"
+
+
+def test_recovery_after_crash_during_repair(ready_ark, toy_repo, dirs, monkeypatch):
+    commit = ready_ark.archive("acme/toy-llm")[0]["resolved_commit"]
+    root = payload(dirs, "acme/toy-llm", commit)
+    (root / "config.json").unlink()
+    ready_ark.run_job("verify", "acme/toy-llm", commit)
+    monkeypatch.setenv("LLM_ARK_FAULTS", "crash_mid_swap")
+    job = ready_ark.run_job("repair", "acme/toy-llm", commit)
+    assert job["error_code"] == "repair_interrupted", job
+    assert (root / "config.json").is_file()
+    assert ready_ark.get("/api/library").json()["models"][0]["status"] == "unverified"
+    old = ready_ark.get("/api/quarantine").json()["items"]
+    assert len(old) == 1 and old[0]["reason"] == "replaced by repair"
+    assert ready_ark.run_job("verify", "acme/toy-llm", commit)["result"]["verify"]["ok"]

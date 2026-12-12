@@ -4,9 +4,13 @@
 # Setup codes are written to $E2E_DIR/*.code (LLM_ARK_SETUP_CODE_FILE), never logged.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-E2E_DIR="${E2E_DIR:-/tmp/llm-ark-e2e}"
-rm -rf "$E2E_DIR"
+umask 077
+E2E_DIR="${E2E_DIR:-$(mktemp -d)}"
 mkdir -p "$E2E_DIR"
+if [[ -n "$(ls -A "$E2E_DIR")" ]]; then
+  echo "E2E_DIR must point to an empty test directory" >&2
+  exit 1
+fi
 cd "$here/backend"
 uv run --quiet python tests/fakehub_server.py 8790 >"$E2E_DIR/fakehub.log" 2>&1 &
 pids=($!)
@@ -26,7 +30,9 @@ start_app() { # name port [extra env...]
     uv run --quiet llm-ark serve >"$E2E_DIR/$name.log" 2>&1 &
   pids+=($!)
 }
-start_app app 8791
+mkdir -p "$E2E_DIR/import" "$E2E_DIR/export"
+printf 'GGUF-test-fixture' > "$E2E_DIR/import/Example weights.gguf"
+start_app app 8791 LLM_ARK_IMPORT_DIR="$E2E_DIR/import" LLM_ARK_EXPORT_DIR="$E2E_DIR/export"
 start_app demo 8792 LLM_ARK_DEMO=1
 start_app demo1000 8793 LLM_ARK_DEMO=1 LLM_ARK_DEMO_COUNT=1000
 wait

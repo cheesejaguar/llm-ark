@@ -73,11 +73,17 @@ def cmd_reset_password(args, settings) -> int:
 
 def cmd_backup_db(args, settings) -> int:
     from .db import backup_catalog
+    from .storage import inspect_archive
 
     db = _db(settings)
     if args.to:
         path = db.backup_to(Path(args.to))
     else:
+        status = inspect_archive(settings.archive_dir, db.get_setting("archive_id"),
+                                 allow_non_mount=settings.allow_non_mount_archive)
+        if not status.can_write:
+            print(status.headline, file=sys.stderr)
+            return 1
         path = backup_catalog(db, settings.archive_dir, settings.catalog_backups_kept)
     print(path)
     return 0
@@ -110,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument("username")
     reset.add_argument("--stdin", action="store_true", help="read the new password from stdin")
     backup = sub.add_parser("backup-db", help="write a consistent catalog backup (default: onto the archive share)")
-    backup.add_argument("--to", help="explicit destination file")
+    backup.add_argument("--to", help="private full backup including login data, specify a protected file path")
     sub.add_parser("status", help="print storage state and library summary")
     args = parser.parse_args(argv)
     settings = load_settings()

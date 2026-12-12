@@ -3,7 +3,7 @@
   <!-- LLM Ark Community Applications template, based on unraid/unraid-community-apps-starter templates/example-app.xml.
        Not yet submitted to or accepted by Community Applications. -->
   <Name>llm-ark</Name>
-  <Repository>ghcr.io/cheesejaguar/llm-ark:0.1.0</Repository>
+  <Repository>ghcr.io/cheesejaguar/llm-ark:0.2.0</Repository>
   <Registry>https://github.com/cheesejaguar/llm-ark/pkgs/container/llm-ark</Registry>
   <Network>bridge</Network>
   <Shell>sh</Shell>
@@ -11,7 +11,7 @@
   <Icon>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/unraid/icon.png</Icon>
   <!-- The port in WebUI is the container port. -->
   <WebUI>http://[IP]:[PORT:8275]</WebUI>
-  <Overview>LLM Ark keeps exact, verified copies of Hugging Face models on your array so you still have the weights after a publisher changes or removes a model, or the internet goes down. Every revision is pinned to an immutable commit, downloaded completely (weights, config, tokenizer, model card, license), re-read from disk and hashed before it is saved, and can be verified offline at any time. Public models need no Hugging Face login. Built on a fork of xlr8harder/model-mirror (MIT). Not affiliated with Hugging Face.
+  <Overview>LLM Ark keeps exact, verified copies of Hugging Face models on your array so you still have the weights after a publisher changes or removes a model, or the internet goes down. Every revision is pinned to an immutable commit, downloaded completely (weights, config, tokenizer, model card, license), re-read from disk and hashed before it is saved, and can be verified offline at any time. Public models need no Hugging Face login. Import existing model files from a read-only folder, schedule integrity checks and export verified copies. Local imports are labeled separately. Built on a fork of xlr8harder/model-mirror (MIT). Not affiliated with Hugging Face.
 
 First run: open the Console for this container and run "llm-ark setup-code" to get a one-time code, then open the WebUI. Use a dedicated share for the archive (see Project page for the walkthrough). Do not expose this port to the internet; use Tailscale or an HTTPS reverse proxy for remote access.</Overview>
   <Support>https://github.com/cheesejaguar/llm-ark/issues</Support>
@@ -19,9 +19,9 @@ First run: open the Console for this container and run "llm-ark setup-code" to g
   <TemplateURL>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/unraid/llm-ark.xml</TemplateURL>
   <ReadMe>https://raw.githubusercontent.com/cheesejaguar/llm-ark/main/README.md</ReadMe>
   <Category>Backup: Tools:Utilities AI:</Category>
-  <ExtraSearchTerms>huggingface hugging face model archive backup llm weights mirror offline</ExtraSearchTerms>
+  <ExtraSearchTerms>huggingface hugging face model archive backup llm weights mirror offline gguf ollama llama.cpp lm studio</ExtraSearchTerms>
   <Requires>A dedicated user share for the archive (for example ModelArchive). Internet access to download models; none needed to verify them.</Requires>
-  <Changes>0.1.0: first release candidate.</Changes>
+  <Changes>0.2.0 adds read-only imports, file reuse, scheduled verification, notifications and runtime commands.</Changes>
   <Date>2026-12-11</Date>
   <Beta>true</Beta>
   <MinVer>6.12.0</MinVer>
@@ -32,6 +32,8 @@ First run: open the Console for this container and run "llm-ark setup-code" to g
   <Config Name="WebUI port" Target="8275" Default="8275" Mode="tcp" Description="Port for the web interface. Publishing a port makes it reachable from every device that can reach this server; it does not limit access to your LAN." Type="Port" Display="always" Required="true" Mask="false">8275</Config>
   <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/llm-ark" Mode="rw" Description="Catalog database, job log, sessions and settings. Keep on the cache pool (an exclusive share or /mnt/cache/appdata is best for SQLite). Never put this on a network share." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/llm-ark</Config>
   <Config Name="Model archive" Target="/archive" Default="/mnt/user/ModelArchive" Mode="rw" Description="Where models are saved. Use a dedicated share (Primary storage: Array, no secondary/cache) with Minimum Free Space larger than the largest model file you expect. LLM Ark only writes after you explicitly set this folder up in the WebUI." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/ModelArchive</Config>
+  <Config Name="Local collection (optional)" Target="/import" Default="" Mode="ro" Description="Dedicated read-only source for Hugging Face caches, Ollama models, LM Studio or GGUF folders. Never map private appdata here. Set LLM_ARK_IMPORT_DIR to /import when enabled." Type="Path" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="LLM_ARK_IMPORT_DIR" Target="LLM_ARK_IMPORT_DIR" Default="" Description="Set to /import only when the read-only collection is mapped." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Export folder (optional)" Target="/export" Default="" Mode="rw" Description="Optional separate folder for verified copies of a model (for example a share another machine reads). Leave empty to disable. Set LLM_ARK_EXPORT_DIR to /export when you map it." Type="Path" Display="advanced" Required="false" Mask="false"/>
   <Config Name="LLM_ARK_EXPORT_DIR" Target="LLM_ARK_EXPORT_DIR" Default="" Description="Set to /export only if you mapped the export folder above." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="LLM_ARK_COOKIE_SECURE" Target="LLM_ARK_COOKIE_SECURE" Default="false" Description="Set to true when you reach LLM Ark only through HTTPS (reverse proxy or Tailscale Serve)." Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>

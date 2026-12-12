@@ -4,6 +4,9 @@
 > template. **Not yet validated on a real Unraid server**, and the template has not been
 > submitted to or accepted by Community Applications.
 
+Save a private pre-upgrade appdata backup before changing images.
+See [the collections guide](collections.md) for optional import, export and alert setup.
+
 ## 1. Create a dedicated archive share
 
 Shares → Add Share:
@@ -32,7 +35,7 @@ curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-llm-ark.xml \
 ```
 
 Then Docker → Add Container → Template → **llm-ark**. The image is
-`ghcr.io/cheesejaguar/llm-ark:0.1.0`.
+`ghcr.io/cheesejaguar/llm-ark:0.2.0`.
 
 Mappings (defaults in the template):
 
@@ -81,14 +84,18 @@ Never port-forward 8275 to the internet. See `docs/access.md`.
 
 ## Upgrades and rollback
 
-- Pin a version tag in the template (`ghcr.io/cheesejaguar/llm-ark:0.1.0`), not `latest`.
+- Pin a version tag in the template (`ghcr.io/cheesejaguar/llm-ark:0.2.0`), not `latest`.
 - Before upgrading: Settings → **Back up catalog now** (writes a consistent SQLite copy to
-  `ModelArchive/.llm-ark/catalog-backups/`).
+  `ModelArchive/.llm-ark/catalog-backups/`). New shared backups omit admin accounts,
+  sessions, setup codes, rate limits, token metadata, previews and cached Discover listings.
+  Earlier backups can contain password hashes and session records. Restrict access to
+  those copies, including backups stored off the server.
 - Change the tag and apply. Catalog migrations run at start-up and only move forward.
 - To roll back: stop the container, restore the pre-upgrade catalog backup into
   `/mnt/user/appdata/llm-ark/llm-ark.sqlite3` (delete the `-wal`/`-shm` files next to it),
-  set the old tag, start. A newer catalog is refused by an older version rather than
-  misread. If no backup exists, an empty appdata plus **Adopt existing archive** rebuilds
+  set the old tag and start. If prompted for setup, run `llm-ark setup-code` in the
+  container and create the admin again. Only restore trusted backups. Older versions
+  refuse newer catalog schemas. If no backup exists, empty appdata plus **Adopt existing archive** rebuilds
   the library from the snapshots.
 
 ## Uninstall without losing models
@@ -97,3 +104,24 @@ Remove the container and, if you like, `/mnt/user/appdata/llm-ark`. **The models
 in `/mnt/user/ModelArchive`: each snapshot is a normal folder you can use or copy
 directly, and a later install can adopt the archive. Only delete the share itself if you
 mean to delete the models.
+
+## Validate a test installation
+
+From a checkout on the Unraid host, run `bash scripts/check-unraid.sh llm-ark`.
+Pass a different container name if needed. It prints the mappings, isolation checks,
+appdata access, optional collection permissions, API health and free bytes. It makes
+no changes to the archive. Confirm that the printed host paths match your intended shares.
+
+On a disposable share, use the WebUI test model, run **Verify offline**, and check the
+read-only collection and independent export with a small non-sensitive fixture. Restart
+the container and verify again. Use a fresh appdata folder and a copy of the archive for
+a recovery drill. For a real upgrade, preserve a private pre-upgrade backup until the
+new version has passed these checks.
+
+## Community Applications submission
+
+The [submission portal](https://ca.unraid.net/submit/help) uses the public repository,
+root `LICENSE`, [repository profile](../ca_profile.xml) and [application template](../unraid/llm-ark.xml).
+The template keeps its existing raw URL. Confirm the pinned image is publicly pullable
+and matches the tested version. Run Validate and Scan on the published repository after
+XML changes. The repository owner must review the submission terms and submit for review.

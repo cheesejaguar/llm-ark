@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -21,9 +22,12 @@ from pathlib import Path
 from .db import filesystem_type
 from .layout import (
     SNAPSHOTS_DIR,
+    LayoutError,
     control_dir,
     fsync_dir,
     quarantine_root,
+    read_json,
+    safe_child,
     staging_root,
     verification_log_dir,
     write_json_atomic,
@@ -38,7 +42,8 @@ README_NAME = "README-LLM-ARK.txt"
 README_TEXT = """\
 This folder is an LLM Ark model archive.
 
-Each saved model revision is a complete, self-describing snapshot:
+Each snapshot describes the files it preserves. A manifest with partial=true is
+a local file set. Only Hub snapshots represent a complete published revision.
 
   snapshots/<owner>/<repo>/<commit>/llm-ark.json           what was saved and its hashes
   snapshots/<owner>/<repo>/<commit>/models/<owner>/<repo>/ the model files, usable directly
@@ -64,6 +69,8 @@ class ArchiveStatus:
     path: str
     mounted: bool = False
     writable: bool = False
+    can_enroll: bool = False
+    permissions_ok: bool | None = None
     readable: bool = False
     fs_type: str | None = None
     mount_point: str | None = None
@@ -104,7 +111,8 @@ class StorageError(Exception):
 def is_distinct_mount(path: Path) -> bool:
     """True when `path` is its own mount point (a bind mount into the container)."""
     try:
-        if os.path.ismount(path):
+        # Bind mounts may share st_dev with their parent.
+        if os.path.ismount(path) or filesystem_type(path)[1] == os.path.realpath(path):
             return True
         parent = path.resolve().parent
         return os.stat(path).st_dev != os.stat(parent).st_dev
@@ -112,15 +120,30 @@ def is_distinct_mount(path: Path) -> bool:
         return False
 
 
+def valid_export_dir(settings) -> bool:
+    ed = settings.export_dir
+    if not ed or ed.is_symlink() or not ed.is_dir() or not os.access(ed, os.W_OK):
+        return False
+    if not settings.allow_non_mount_archive and not is_distinct_mount(ed):
+        return False
+    for other in (settings.config_dir, settings.archive_dir):
+        if (not other.exists() or ed.samefile(other) or ed.resolve().is_relative_to(other.resolve())
+                or other.resolve().is_relative_to(ed.resolve())):
+            return False
+    return True
+
+
 def read_identity(archive: Path) -> dict | None:
-    path = control_dir(archive) / IDENTITY_FILE
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        path = safe_child(archive, f".llm-ark/{IDENTITY_FILE}")
+        data = read_json(path, 16 * 1024)
     except FileNotFoundError:
         return None
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, LayoutError) as exc:
         raise StorageError("identity_unreadable", f"Archive identity marker is unreadable: {exc}") from exc
-    if data.get("schema") != IDENTITY_SCHEMA or not data.get("archive_id"):
+    if (data.get("schema") != IDENTITY_SCHEMA or not isinstance(data.get("archive_id"), str)
+            or not 1 <= len(data["archive_id"]) <= 64
+            or any(data.get(k) is not None and not isinstance(data[k], str) for k in ("label", "created_at"))):
         raise StorageError("identity_invalid", "Archive identity marker is not an LLM Ark marker.")
     return data
 
@@ -158,7 +181,7 @@ def inspect_archive(
     expected_id: str | None,
     *,
     allow_non_mount: bool = False,
-    lock_held_elsewhere: bool = False,
+    writer_lock: WriterLock | None = None,
     probe_write: bool = True,
 ) -> ArchiveStatus:
     path = str(archive)
@@ -171,8 +194,8 @@ def inspect_archive(
             path,
             expected_id=expected_id,
         )
-    mounted = is_distinct_mount(archive)
     fstype, mount_point = filesystem_type(archive)
+    mounted = mount_point == os.path.realpath(archive) or is_distinct_mount(archive)
     total, free = _space(archive)
     base = dict(
         path=path,
@@ -194,9 +217,10 @@ def inspect_archive(
             **base,
         )
     try:
-        entries = [e for e in os.listdir(archive) if e not in IGNORABLE_ENTRIES]
+        with os.scandir(archive) as entries:
+            entry_count = sum(e.name not in IGNORABLE_ENTRIES for e in entries) if not expected_id else 0
         readable = True
-    except PermissionError:
+    except OSError:
         return ArchiveStatus(
             "unreadable",
             "Archive share is not readable. No files written.",
@@ -205,13 +229,31 @@ def inspect_archive(
         )
     try:
         identity = read_identity(archive)
+        # Validate the shared parents before the first lock, probe or directory creation.
+        if identity:
+            for rel in ("snapshots", ".llm-ark/staging", ".llm-ark/quarantine", ".llm-ark/verifications",
+                        ".llm-ark/catalog-backups"):
+                folder = safe_child(archive, rel)
+                if folder.exists() and not folder.is_dir():
+                    raise LayoutError(f"{rel} is not a directory")
+            lock = safe_child(archive, f".llm-ark/{WRITER_LOCK}")
+            if lock.exists() and not stat.S_ISREG(lock.lstat().st_mode):
+                raise LayoutError("Invalid writer lock")
+    except (LayoutError, OSError) as exc:
+        return ArchiveStatus("unreadable", "Unsafe archive layout. No files written.", str(exc), **base)
     except StorageError as exc:
         return ArchiveStatus("wrong_archive", "Archive marker is damaged. No files written.", exc.message, readable=True, **base)
     snapshot_count = None
     snapshots_dir = archive / SNAPSHOTS_DIR
-    if snapshots_dir.is_dir():
+    if identity and not expected_id and snapshots_dir.is_dir():
+        # Only adoption needs a count. Normal status checks must not walk every disk.
         try:
-            snapshot_count = sum(1 for _ in snapshots_dir.glob("*/*/*/llm-ark.json"))
+            snapshot_count = sum(
+                1 for owner in snapshots_dir.iterdir() if not owner.is_symlink() and owner.is_dir()
+                for repo in owner.iterdir() if not repo.is_symlink() and repo.is_dir()
+                for snap in repo.iterdir() if not snap.is_symlink() and snap.is_dir()
+                if (snap / "llm-ark.json").is_file()
+            )
         except OSError:
             snapshot_count = None
     if identity is None:
@@ -229,10 +271,12 @@ def inspect_archive(
         return ArchiveStatus(
             "not_enrolled",
             "Archive folder found. Not set up yet.",
-            "Set this folder up as your archive to start saving models." if not entries else
-            f"{path} already contains {len(entries)} item(s). LLM Ark only enrolls an empty folder, so it never "
+            "Set this folder up as your archive to start saving models." if not entry_count else
+            f"{path} already contains {entry_count} item(s). LLM Ark only enrolls an empty folder, so it never "
             "mixes with other files.",
             readable=readable,
+            permissions_ok=os.access(archive, os.W_OK | os.X_OK),
+            can_enroll=not entry_count and os.access(archive, os.W_OK | os.X_OK),
             existing_snapshots=snapshot_count,
             **base,
         )
@@ -261,7 +305,8 @@ def inspect_archive(
             **base,
             **common,
         )
-    if lock_held_elsewhere:
+
+    def busy() -> ArchiveStatus:
         return ArchiveStatus(
             "busy",
             "Another LLM Ark is writing to this archive.",
@@ -269,10 +314,15 @@ def inspect_archive(
             **base,
             **common,
         )
+
+    if writer_lock and not writer_lock.owns_current_lock() and writer_lock.held_elsewhere():
+        return busy()
     writable = True
     reason = None
     if probe_write:
         writable, reason = _write_probe(control_dir(archive))
+    elif not os.access(control_dir(archive), os.W_OK):
+        writable, reason = False, "EACCES"
     if not writable:
         if reason in {"EROFS", "EACCES", "EPERM"}:
             detail = (
@@ -284,6 +334,13 @@ def inspect_archive(
         if reason == "ENOSPC":
             return ArchiveStatus("read_only", "Archive disk is full.", "Free space on the share; downloads are paused.", **base, **common)
         return ArchiveStatus("read_only", "Archive writes are failing.", f"A test write failed ({reason}).", **base, **common)
+    if writer_lock and probe_write:
+        try:
+            if not writer_lock.acquire():
+                return busy()
+            ensure_control_dirs(archive)
+        except OSError as exc:
+            return ArchiveStatus("read_only", "Archive writes are failing.", str(exc), **base, **common)
     return ArchiveStatus("ready", "Archive ready.", f"Archive {archive_id[:8]} at {path}.", writable=True, **base, **common)
 
 
@@ -319,7 +376,8 @@ def enroll(archive: Path, *, label: str | None, allow_non_mount: bool) -> dict:
     (archive / SNAPSHOTS_DIR).mkdir(mode=0o755, exist_ok=True)
     write_json_atomic(ctrl / IDENTITY_FILE, identity)
     readme = archive / README_NAME
-    readme.write_text(README_TEXT, encoding="utf-8")
+    with readme.open("x", encoding="utf-8") as handle:
+        handle.write(README_TEXT)
     fsync_dir(archive)
     return identity
 
@@ -340,14 +398,28 @@ class WriterLock:
         self.path = control_dir(archive) / WRITER_LOCK
         self.handle = None
 
-    def acquire(self) -> bool:
-        if self.handle is not None:
-            return True
+    def owns_current_lock(self) -> bool:
+        if self.handle is None:
+            return False
         try:
-            handle = open(self.path, "a+", encoding="utf-8")
+            return os.path.samestat(os.fstat(self.handle.fileno()), self.path.lstat())
+        except OSError:
+            return False
+
+    def acquire(self) -> bool:
+        if self.owns_current_lock():
+            return True
+        self.release()
+        try:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+            handle = os.fdopen(fd, "r+", encoding="utf-8")
         except OSError:
             return False
         try:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                handle.close()
+                return False
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             handle.close()
@@ -360,10 +432,11 @@ class WriterLock:
         return True
 
     def held_elsewhere(self) -> bool:
-        if self.handle is not None:
+        if self.owns_current_lock():
             return False
         try:
-            with open(self.path, "a+", encoding="utf-8") as handle:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as handle:
                 try:
                     fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError:

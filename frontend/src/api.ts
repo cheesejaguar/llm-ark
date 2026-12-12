@@ -85,6 +85,7 @@ export interface Progress {
 }
 
 export interface ModelSummary {
+  local_only?: boolean;
   repo_id: string;
   owner: string;
   name: string;
@@ -119,13 +120,14 @@ export interface StorageSummary {
 
 export interface LibraryResponse {
   models: ModelSummary[];
-  totals: { models: number; bytes: number; attention: number };
+  totals: { models: number; bytes: number; attention: number; active_jobs: number };
   storage: StorageSummary;
   recent_failures: { job_id: number; repo_id: string; kind: string; code: string; message: string; at: number }[];
   demo: boolean;
 }
 
 export interface Snapshot {
+  local_only?: boolean;
   id: number;
   commit: string;
   requested_ref: string | null;
@@ -191,6 +193,7 @@ export interface FileRow {
 }
 
 export interface Preview {
+  reuse?: { bytes: number; additional_bytes: number; clone: boolean; import_bytes: number };
   preview_id: string;
   repo_id: string;
   requested_ref: string;

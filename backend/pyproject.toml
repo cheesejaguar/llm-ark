@@ -1,6 +1,6 @@
 [project]
 name = "llm-ark"
-version = "0.1.0"
+version = "0.2.0"
 description = "Self-hosted Hugging Face model archive for Unraid, built on model-mirror."
 requires-python = ">=3.12,<3.13"
 license = "MIT"

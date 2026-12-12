@@ -58,11 +58,8 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
     setParams(next, { replace: true });
   };
 
-  const models = useMemo(() => {
-    const list = (data?.models ?? []).map((m) => {
-      const p = m.progress?.job_id ? live.progress[m.progress.job_id] : undefined;
-      return p ? { ...m, progress: { ...m.progress, bytes_done: p.bytes_done, bytes_total: p.bytes_total ?? m.progress?.bytes_total, phase: p.phase ?? m.progress?.phase } } : m;
-    });
+  const filteredModels = useMemo(() => {
+    const list = data?.models ?? [];
     const needle = deferredQ.trim().toLowerCase();
     const filter = STATUS_FILTERS.find((f) => f.value === status) ?? STATUS_FILTERS[0];
     const haystack = (m: ModelSummary) =>
@@ -94,7 +91,12 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
       if (ka > kb) return 1 * mul;
       return a.name.localeCompare(b.name) || a.owner.localeCompare(b.owner);
     });
-  }, [data, live.progress, deferredQ, status, tag, sort, dir]);
+  }, [data, deferredQ, status, tag, sort, dir]);
+
+  const models = useMemo(() => filteredModels.map((m) => {
+    const p = m.progress?.job_id ? live.progress[m.progress.job_id] : undefined;
+    return p ? { ...m, progress: { ...m.progress, bytes_done: p.bytes_done, bytes_total: p.bytes_total ?? m.progress?.bytes_total, phase: p.phase ?? m.progress?.phase } } : m;
+  }), [filteredModels, live.progress]);
 
   const tags = useMemo(() => Array.from(new Set((data?.models ?? []).flatMap((m) => m.tags))).sort(), [data]);
   const filtering = !!q || status !== 'all' || !!tag;
@@ -301,6 +303,7 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
                 <Link className="btn primary" to="/add">
                   <PlusIcon /> Add model
                 </Link>
+                <Link className="btn" to="/add?source=local">Import local files</Link>
                 <Link className="btn quiet" to={`/add?repo=${encodeURIComponent('trl-internal-testing/tiny-Qwen2ForCausalLM-2.5')}`}>
                   Try a 21 MB test model first
                 </Link>
@@ -339,7 +342,7 @@ export function Library({ data, error, loading }: { data: LibraryResponse | null
                         <Link className="model-link" to={`/library/${m.repo_id}${search}`} aria-current={isSel ? 'true' : undefined} data-repo={m.repo_id}>
                           {m.name}
                         </Link>
-                        <div className="owner">{m.owner}</div>
+                        <div className="owner">{m.local_only ? 'Local import' : m.owner}</div>
                       </td>
                       <td className="num col-revs">{m.revisions || '—'}</td>
                       <td className="num col-size">{m.bytes ? bytes(m.bytes) : '—'}</td>

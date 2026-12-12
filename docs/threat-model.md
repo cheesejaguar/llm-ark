@@ -14,7 +14,7 @@
 | Browser ↔ app | Other tabs and pages in the owner's browser; other LAN devices; anything that can reach the published port | HTTP requests, cookies |
 | App ↔ Hugging Face | Repo metadata, README text, file contents, redirects | HTTPS responses |
 | App ↔ archive share | Files placed by other software or people on the share | Directory entries, file bytes |
-| Container ↔ host | — | Two bind mounts only |
+| Container ↔ host | — | Private appdata and the archive, plus optional read-only import and separate writable export |
 
 Assumed hostile: a page open in the owner's browser (CSRF, DNS rebinding), a malicious or
 compromised model repository (paths, README, oversized metadata), other devices on the LAN.
@@ -42,6 +42,23 @@ Assumed trusted: the Unraid host and its root user, the Docker daemon, whoever c
 | Container escape impact | Non-root (99:100), read-only root, `cap-drop ALL`, `no-new-privileges`, bounded tmpfs, no Docker socket, no host network, no GPU | `Dockerfile`, `compose.yaml`, `unraid/llm-ark.xml` |
 | Supply chain | Locked Python and npm dependencies; base images pinned by digest; CI actions pinned by commit SHA; dependency, license and image scanning; SBOM; attested GHCR release from tags only | `.github/workflows/` |
 
+New shared catalog backups exclude authentication records and token account metadata.
+LLM Ark compacts the filtered database on appdata before writing it to the archive.
+The explicit `backup-db --to` command makes a full private copy.
+
+## Collections and alerts
+
+The importer scans a separate, operator-selected read-only mount. API requests identify
+inventory entries by ID. The scanner opens path components relative to directory handles
+and accepts cache links only to a blob inside that same repository. Imported file sets
+do not trigger network requests. Matching a collection to a Hub revision is an explicit
+online action. Runtime commands are text for the operator to review.
+
+Notifications use a separate opt-in HTTPS client restricted to the configured Discord
+webhook or ntfy.sh topic. Redirects are refused. Keep the URL files in trusted private
+appdata. Model names can appear in messages. The optional Unraid helper emits a fixed
+warning and never runs code supplied by the app. See [configuration](collections.md).
+
 ## Trade-offs
 
 - **Read-back verification doubles disk reads** for each download. We accept the time cost
@@ -67,6 +84,8 @@ Assumed trusted: the Unraid host and its root user, the Docker daemon, whoever c
   but not a coordinated rewrite of both. Keep an independent backup.
 - Publishing the port without TLS on an untrusted network exposes the login to sniffing.
 - Discover reveals to Hugging Face (as any anonymous visitor would) that this server
-  requested public model listings, and which followed lab names it asked about.
+  requested public model listings, which followed lab names it asked about and, in
+  the quantizations channel, the public release IDs it searched for. LLM Ark excludes
+  models marked private in the catalog from these searches.
 - Grouping is heuristic when a repo declares no base model; a wrong group is cosmetic and
   can be corrected, it never changes what is stored or verified.

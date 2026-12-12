@@ -48,7 +48,7 @@ def test_preflight_space():
 
 
 def test_safe_child_rejects(tmp_path):
-    for bad in ("../x", "/etc/passwd", "a/../../b", "a\\b", "a\x00b", ""):
+    for bad in (".", "a/./b", "a//b", "../x", "/etc/passwd", "a/../../b", "a\\b", "a\x00b", ""):
         with pytest.raises(LayoutError):
             safe_child(tmp_path, bad)
     (tmp_path / "link").symlink_to("/etc")
@@ -80,3 +80,59 @@ def test_newer_schema_refused(tmp_path):
     conn.close()
     with pytest.raises(DatabaseError):
         Database(path)
+
+
+def test_model_url_with_malformed_port_or_host():
+    from llm_ark.hub import HubError
+
+    for url in ("https://huggingface.co:bad/org/model", "https://[broken/org/model"):
+        with pytest.raises(HubError, match="valid Hugging Face"):
+            parse_model_input(url)
+
+
+def test_atomic_records_leave_existing_temp_file_alone(tmp_path):
+    from llm_ark.layout import write_json_atomic
+
+    old = tmp_path / "record.json.tmp"
+    old.write_text("keep")
+    write_json_atomic(tmp_path / "record.json", {"value": 1})
+    assert old.read_text() == "keep"
+
+
+def test_offline_card_classification_ignores_aliases_and_linked_configs(tmp_path):
+    from llm_ark.taxonomy import front_matter, offline_inputs
+
+    assert front_matter("---\nbase_model: &repo foo/bar\ntags: [*repo]\n---\n") == {}
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    other = tmp_path / "other.json"
+    other.write_text('{"torch_dtype": "float16"}')
+    (payload / "config.json").symlink_to(other)
+    assert offline_inputs(payload, [{"path": "config.json"}])["torch_dtype"] is None
+
+
+def test_backup_publication_uses_the_original_directory(tmp_path, monkeypatch):
+    from llm_ark.db import Database, DatabaseError, backup_catalog
+    from llm_ark.storage import enroll
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    marker = enroll(archive, label=None, allow_non_mount=True)
+    db = Database(tmp_path / "config" / "db.sqlite3")
+    db.set_setting("archive_id", marker["archive_id"])
+    original = db.write_backup
+    folder = archive / ".llm-ark" / "catalog-backups"
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def move_before_write(*args, **kwargs):
+        folder.rename(archive / "moved")
+        folder.symlink_to(other)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(db, "write_backup", move_before_write)
+    with pytest.raises(DatabaseError, match="folder moved"):
+        backup_catalog(db, archive, keep=7)
+    assert not list(other.iterdir())
+    assert len(list((archive / "moved").glob("catalog-*.sqlite3"))) == 1
+    db.close()

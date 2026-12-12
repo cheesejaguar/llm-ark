@@ -29,14 +29,14 @@ from .layout import (
     SnapshotManifest,
     fsync_dir,
     iso_now,
+    open_regular,
     payload_rel,
-    quarantine_root,
+    read_json,
     read_manifest,
     safe_child,
     staging_root,
     validate_commit,
     validate_repo_id,
-    verification_log_dir,
     write_json_atomic,
 )
 from .redact import redact, register_secret
@@ -73,12 +73,15 @@ def _on_sigterm(signum, frame):  # pragma: no cover - exercised via subprocess t
 
 
 def check_identity(archive: Path, expected: str) -> None:
-    marker = archive / ".llm-ark" / "identity.json"
+    from .storage import StorageError, read_identity
+
     try:
-        data = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise JobFailed("archive_marker_missing", "Archive marker missing. No files written.") from exc
-    if data.get("archive_id") != expected:
+        data = read_identity(archive)
+    except StorageError as exc:
+        raise JobFailed("archive_marker_missing", "Archive marker unreadable. No files written.") from exc
+    if not data:
+        raise JobFailed("archive_marker_missing", "Archive marker missing. No files written.")
+    if data["archive_id"] != expected:
         raise JobFailed("archive_mismatch", "This is a different archive than expected. No files written.")
 
 
@@ -231,13 +234,13 @@ def _upstream_config(root: Path, spec: dict):
 
 def _expected_from_plan(plan_files: list[dict]) -> list[ExpectedFile]:
     return [
-        ExpectedFile(f["path"], int(f["size"]), None, f.get("hub_lfs_sha256"), f.get("hub_blob_id"))
+        ExpectedFile(f["path"], int(f["size"]), f.get("local_sha256"), f.get("hub_lfs_sha256"), f.get("hub_blob_id"))
         for f in plan_files
     ]
 
 
 def _expected_from_manifest(manifest: SnapshotManifest) -> list[ExpectedFile]:
-    return [ExpectedFile(f.path, f.size, f.sha256, f.hub_lfs_sha256, f.hub_blob_id) for f in manifest.files]
+    return [ExpectedFile(f.path, f.size, f.sha256, f.hub_lfs_sha256, f.hub_blob_id, f.git_blob_sha1) for f in manifest.files]
 
 
 def _compare_plan(snapshot_files, plan_files: list[dict]) -> list[str]:
@@ -336,7 +339,8 @@ def _manifest_from(spec: dict, plan: dict, report, archive_id: str, verified_at:
         last_modified=plan.get("last_modified"),
         verified_at=verified_at,
         verify_method="full-rehash",
-        hub_endpoint=spec["hub_endpoint"],
+        hub_endpoint="local" if plan.get("local") else spec["hub_endpoint"],
+        partial=bool(plan.get("local")),
         job_id=spec.get("job_id"),
         app_version=spec.get("app_version", ""),
         upstream_version=upstream_version,
@@ -345,26 +349,26 @@ def _manifest_from(spec: dict, plan: dict, report, archive_id: str, verified_at:
 
 def _append_verification(archive: Path, repo_id: str, commit: str, summary: dict, method: str) -> None:
     try:
-        folder = verification_log_dir(archive)
+        folder = safe_child(archive, ".llm-ark/verifications")
         folder.mkdir(parents=True, exist_ok=True)
         owner, name = validate_repo_id(repo_id)
         record = {"at": iso_now(), "repo_id": repo_id, "commit": commit, "method": method,
                   "verified": summary["verified"], "missing": summary["missing"], "damaged": summary["damaged"],
                   "bytes_hashed": summary["bytes_hashed"]}
-        with open(folder / f"{owner}--{name}.jsonl", "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record) + "\n")
+        with open_regular(folder / f"{owner}--{name}.jsonl", append=True) as handle:
+            handle.write((json.dumps(record) + "\n").encode("utf-8"))
             handle.flush()
             os.fsync(handle.fileno())
-    except OSError as exc:
-        log(f"could not append verification record ({exc.strerror}); result is still saved in the catalog", "warning")
+    except (LayoutError, OSError) as exc:
+        log(f"could not append verification record ({exc}). Result is saved in the catalog.", "warning")
 
 
 def _record_attempt(staging: Path, spec: dict, payload: Path, plan_files: list[dict]) -> None:
     """Keep resumed-download provenance: every attempt, what was already on disk when it started."""
     path = staging / "llm-ark-job.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = read_json(path)
+    except FileNotFoundError:
         data = {"schema": "llm-ark-staging", "version": 1, "job_id": spec.get("job_id"), "op": spec["op"],
                 "repo_id": spec["repo_id"], "commit": spec["commit"], "requested_ref": spec.get("requested_ref"),
                 "attempts": []}
@@ -388,38 +392,62 @@ def op_archive(spec: dict) -> dict:
     check_identity(archive, spec["archive_id"])
     final = safe_child(archive, f"snapshots/{owner}/{name}/{commit}")
     if (final / MANIFEST_NAME).exists():
-        manifest = read_manifest(final)
-        if manifest.resolved_commit == commit and manifest.repo_id == repo_id:
-            log("this revision is already published; recording it")
-            return {"published": True, "already": True, "snapshot_rel": f"snapshots/{owner}/{name}/{commit}",
-                    "bytes": manifest.total_bytes, "files": len(manifest.files), "verified_at": manifest.verified_at}
+        manifest = read_manifest(final, repo_id=repo_id, commit=commit, archive_id=spec["archive_id"])
+        if manifest.job_id == spec["job_id"]:
+            log("Found this job’s published revision. Rechecking it before recording success.")
+            rel = f"snapshots/{repo_id}/{commit}"
+            verified = op_verify({**spec, "snapshot_rel": rel})
+            if not verified["verify"]["ok"]:
+                raise JobFailed("verify_failed", "The existing snapshot did not pass verification.")
+            return {"published": True, "already": True, "snapshot_rel": rel, **verified,
+                    "bytes": manifest.total_bytes, "files": len(manifest.files)}
     if final.exists():
         raise JobFailed("target_exists", "A folder already exists where this revision would be saved, without an "
                         "LLM Ark manifest. Nothing was changed.")
-    staging = safe_child(staging_root(archive), spec["staging_key"])
+    staging = safe_child(archive, f".llm-ark/staging/{spec['staging_key']}")
     staging.mkdir(parents=True, exist_ok=True)
-    payload = staging / payload_rel(owner, name)
+    payload = safe_child(staging, payload_rel(owner, name))
     _record_attempt(staging, spec, payload, plan["files"])
     _install_faults(spec)
 
-    emit("phase", phase="downloading", bytes_total=plan["total_bytes"], files_total=plan["file_count"])
-    poller = ProgressPoller(payload, plan["files"], "downloading")
-    poller.start()
-    try:
-        _run_upstream_mirror(staging, spec, repo_id, commit)
-    finally:
-        poller.stop()
-    emit("progress", phase="downloading", **poller.sample())
+    from .reuse import InsufficientSpace, seed
 
-    from model_mirror.hub import read_snapshot_plan
+    def check_cancel():
+        if _cancel.is_set():
+            raise JobCancelled()
 
-    snapshot = read_snapshot_plan(payload)
-    if snapshot is None or snapshot.resolved_commit != commit:
-        raise JobFailed("upstream_unverified", "model-mirror did not record the pinned commit; nothing was published.")
-    mismatches = _compare_plan(snapshot.files, plan["files"])
-    if mismatches:
-        raise JobFailed("plan_mismatch", "Hugging Face returned a different file list for this commit than the one "
-                        "you confirmed. Nothing was published.", details=mismatches[:20])
+    reuse_stats = {}
+    if plan.get("import_sources") or plan.get("reuse", {}).get("sources"):
+        emit("phase", phase="copying", bytes_total=plan["total_bytes"], files_total=plan["file_count"])
+        copying = HashProgress(plan["total_bytes"], plan["file_count"], phase="copying")
+        try:
+            reuse_stats = seed(spec, payload, copying.on_bytes, check_cancel)
+        except InsufficientSpace as exc:
+            raise JobFailed("insufficient_space", str(exc)) from exc
+        if plan.get("reuse", {}).get("clone"):
+            remaining = plan["total_bytes"] - ProgressPoller(payload, plan["files"], "copying").sample()["bytes_done"]
+            if shutil.disk_usage(payload if payload.exists() else staging).free < remaining + (1 << 30):
+                raise JobFailed("insufficient_space", "The remaining files no longer fit. Free space and retry.")
+        log(f"Prepared {reuse_stats['cloned_bytes']} bytes by cloning and {reuse_stats['copied_bytes']} by copying.")
+    if not plan.get("local"):
+        emit("phase", phase="downloading", bytes_total=plan["total_bytes"], files_total=plan["file_count"])
+        poller = ProgressPoller(payload, plan["files"], "downloading")
+        poller.start()
+        try:
+            _run_upstream_mirror(staging, spec, repo_id, commit)
+        finally:
+            poller.stop()
+        emit("progress", phase="downloading", **poller.sample())
+
+        from model_mirror.hub import read_snapshot_plan
+
+        snapshot = read_snapshot_plan(payload)
+        if snapshot is None or snapshot.resolved_commit != commit:
+            raise JobFailed("upstream_unverified", "model-mirror did not record the pinned commit; nothing was published.")
+        mismatches = _compare_plan(snapshot.files, plan["files"])
+        if mismatches:
+            raise JobFailed("plan_mismatch", "Hugging Face returned a different file list for this commit than the one "
+                            "you confirmed. Nothing was published.", details=mismatches[:20])
 
     emit("phase", phase="verifying", bytes_total=plan["total_bytes"], files_total=plan["file_count"])
     progress = HashProgress(plan["total_bytes"], plan["file_count"])
@@ -437,9 +465,11 @@ def op_archive(spec: dict) -> dict:
             r.status, r.reason = "damaged", "bytes changed on disk after download"
     if not report.ok:
         for r in report.damaged:
+            if r.status == "unsafe":
+                continue
             try:
-                (payload / r.path).unlink()
-            except OSError:
+                safe_child(payload, r.path).unlink()
+            except (OSError, LayoutError):
                 pass
         summary = report.summary()
         raise JobFailed("verify_failed", f"Read-back verification failed: {summary['missing']} missing, "
@@ -467,7 +497,7 @@ def op_archive(spec: dict) -> dict:
     _append_verification(archive, repo_id, commit, summary, "full-rehash")
     log(f"published {len(manifest.files)} files, {manifest.total_bytes} bytes; read-back rehash clean")
     return {"published": True, "snapshot_rel": f"snapshots/{owner}/{name}/{commit}", "bytes": manifest.total_bytes,
-            "files": len(manifest.files), "verified_at": verified_at, "verify": summary}
+            "files": len(manifest.files), "verified_at": verified_at, "verify": summary, **reuse_stats}
 
 
 def _upstream_manifest_rows(payload: Path) -> dict:
@@ -483,20 +513,30 @@ def op_verify(spec: dict) -> dict:
     archive = Path(spec["archive_dir"])
     check_identity(archive, spec["archive_id"])
     snapshot_dir = safe_child(archive, spec["snapshot_rel"])
-    manifest = read_manifest(snapshot_dir)
+    manifest = read_manifest(snapshot_dir, repo_id=spec["repo_id"], commit=spec["commit"],
+                             archive_id=spec["archive_id"])
     payload = safe_child(snapshot_dir, manifest.payload_dir)
     notes = []
     from model_mirror.hub import read_snapshot_plan
 
+    plan_path = safe_child(payload, ".model-mirror/snapshot.json")
+    if plan_path.exists() and (not plan_path.is_file() or plan_path.stat().st_size > 64 * 1024 * 1024):
+        raise JobFailed("invalid_metadata", "The upstream file list is not a valid snapshot record.")
     try:
         upstream = read_snapshot_plan(payload)
     except Exception as exc:
         upstream = None
         notes.append(f"upstream snapshot.json unreadable: {exc}")
     if upstream is None:
-        notes.append("upstream snapshot.json is missing; verified against llm-ark.json only")
-    elif upstream.resolved_commit != manifest.resolved_commit:
-        notes.append("upstream snapshot.json names a different commit")
+        notes.append("Local import. Verified against the original file hashes." if manifest.partial else
+                     "upstream snapshot.json is missing; verified against llm-ark.json only")
+    else:
+        plan_files = [{"path": f.path, "size": f.size, "hub_lfs_sha256": f.hub_lfs_sha256,
+                       "hub_blob_id": f.hub_blob_id} for f in manifest.files]
+        if (upstream.resolved_commit != manifest.resolved_commit or upstream.repo_id != manifest.repo_id
+                or upstream.repo_type != "model" or _compare_plan(upstream.files, plan_files)):
+            raise JobFailed("manifest_mismatch", "The two archived file lists disagree. Check the snapshot metadata "
+                            "against an independent backup before repairing.")
     expected = _expected_from_manifest(manifest)
     total = manifest.total_bytes
     emit("phase", phase="verifying", bytes_total=total, files_total=len(expected))
@@ -533,15 +573,19 @@ def op_repair(spec: dict) -> dict:
     archive = Path(spec["archive_dir"])
     check_identity(archive, spec["archive_id"])
     snapshot_dir = safe_child(archive, spec["snapshot_rel"])
-    manifest = read_manifest(snapshot_dir)
+    manifest = read_manifest(snapshot_dir, repo_id=spec["repo_id"], commit=spec["commit"],
+                             archive_id=spec["archive_id"])
     owner, name = validate_repo_id(manifest.repo_id)
     commit = manifest.resolved_commit
     payload = safe_child(snapshot_dir, manifest.payload_dir)
     problems = set(spec.get("problem_paths") or [])
     if not problems:
         raise JobFailed("nothing_to_repair", "The last verification found nothing to repair. Verify offline first.")
-    staging = safe_child(staging_root(archive), spec["staging_key"])
+    staging = safe_child(archive, f".llm-ark/staging/{spec['staging_key']}")
     if staging.exists():
+        # This job may be retried after a crash. Keep any recovery evidence until reconciliation.
+        if (staging.parent / f"{staging.name}.swap.json").exists():
+            raise JobFailed("repair_interrupted", "A repair is awaiting recovery. Restart with the archive writable.")
         shutil.rmtree(staging)
     staged_payload = staging / manifest.payload_dir
     staged_payload.mkdir(parents=True)
@@ -561,8 +605,8 @@ def op_repair(spec: dict) -> dict:
     if copies:
         log(f"hard links unavailable for {copies} file(s); copied them instead", "warning")
     for meta in (".model-mirror/snapshot.json", ".manifest"):
-        src = payload / meta
-        if src.exists() and not src.is_symlink():
+        src = safe_child(payload, meta)
+        if src.is_file():
             dst = staged_payload / meta
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst, follow_symlinks=False)
@@ -597,7 +641,7 @@ def op_repair(spec: dict) -> dict:
                                            "job_id": spec.get("job_id")})
     write_json_atomic(staging / MANIFEST_NAME, data)
     replaced_rel = f"{spec['quarantine_name']}/{commit}"
-    replaced = safe_child(quarantine_root(archive), replaced_rel)
+    replaced = safe_child(archive, f".llm-ark/quarantine/{replaced_rel}")
     replaced.parent.mkdir(parents=True, exist_ok=True)
     journal = staging_root(archive) / f"{spec['staging_key']}.swap.json"
     write_json_atomic(journal, {"snapshot_rel": spec["snapshot_rel"], "staging_key": spec["staging_key"],
@@ -627,18 +671,28 @@ def op_repair(spec: dict) -> dict:
 def op_export(spec: dict) -> dict:
     archive = Path(spec["archive_dir"])
     check_identity(archive, spec["archive_id"])
+    from .storage import is_distinct_mount
+
     export_root = Path(spec["export_dir"])
+    if (export_root.is_symlink() or not export_root.is_dir()
+            or not (spec.get("allow_non_mount") or is_distinct_mount(export_root))):
+        raise JobFailed("export_disabled", "The export mount is missing.")
     snapshot_dir = safe_child(archive, spec["snapshot_rel"])
-    manifest = read_manifest(snapshot_dir)
+    manifest = read_manifest(snapshot_dir, repo_id=spec["repo_id"], commit=spec["commit"],
+                             archive_id=spec["archive_id"])
     payload = safe_child(snapshot_dir, manifest.payload_dir)
     owner, name = validate_repo_id(manifest.repo_id)
     dest_name = f"{owner}--{name}--{manifest.resolved_commit[:12]}"
     dest = safe_child(export_root, dest_name)
     if dest.exists():
         raise JobFailed("export_exists", f"{dest_name} already exists in the export folder. Remove it there first.")
+    if any(f.path.split("/")[0].casefold() == "llm-ark-export.json" for f in manifest.files):
+        raise JobFailed("export_conflict", "A model file has the same name as the export record. Nothing was copied.")
     partial = safe_child(export_root, f".partial-{dest_name}")
-    if partial.exists():
-        shutil.rmtree(partial)
+    try:
+        partial.mkdir()
+    except FileExistsError as exc:
+        raise JobFailed("export_exists", f"{partial.name} already exists. Inspect it and move it before retrying.") from exc
     total = manifest.total_bytes
     emit("phase", phase="copying", bytes_total=total, files_total=len(manifest.files))
     progress = HashProgress(total, len(manifest.files), phase="copying")
@@ -647,7 +701,7 @@ def op_export(spec: dict) -> dict:
             src = safe_child(payload, f.path)
             dst = safe_child(partial, f.path)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            with open(src, "rb") as reader, open(dst, "wb") as writer:
+            with open_regular(src) as reader, open(dst, "xb") as writer:
                 while True:
                     if _cancel.is_set():
                         raise JobCancelled()

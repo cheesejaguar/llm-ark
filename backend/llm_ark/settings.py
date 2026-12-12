@@ -34,6 +34,7 @@ class Settings:
     config_dir: Path = Path("/config")
     archive_dir: Path = Path("/archive")
     export_dir: Path | None = None
+    import_dir: Path | None = None
     host: str = "0.0.0.0"
     port: int = DEFAULT_PORT
     cookie_secure: bool = False
@@ -103,6 +104,7 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         config_dir=Path(env.get("LLM_ARK_CONFIG_DIR", "/config")),
         archive_dir=Path(env.get("LLM_ARK_ARCHIVE_DIR", "/archive")),
         export_dir=Path(export) if export else None,
+        import_dir=Path(env["LLM_ARK_IMPORT_DIR"]) if env.get("LLM_ARK_IMPORT_DIR") else None,
         host=env.get("LLM_ARK_HOST", "0.0.0.0"),
         port=_int(env.get("LLM_ARK_PORT"), DEFAULT_PORT),
         cookie_secure=_bool(env.get("LLM_ARK_COOKIE_SECURE")),

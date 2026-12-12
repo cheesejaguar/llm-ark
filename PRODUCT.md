@@ -62,7 +62,9 @@ bytes rather than trusting a cached flag.
   token is optional for private or gated repos. The token is never shown or
   returned after saving.
 - Complete repos by default (config, tokenizer, model card, license and every
-  weight file). No partial archives in v1.
+  weight file). Local file imports explicitly identify the smaller set of files collected.
+- Optional maintenance windows verify saved files. Checking followed labs and delivering
+  notifications to external services require separate opt-in.
 - Explicit actions only: check for a new revision is read-only; archiving a new
   revision is a separate confirmed action; removal quarantines with undo; purge
   is separate and explicit.
