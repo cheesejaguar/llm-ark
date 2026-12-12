@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-export const STACK = path.resolve(here, '../test-results/e2e-stack');
+export const STACK = process.env.E2E_DIR ?? '/tmp/llm-ark-e2e';
 export const APP = 'http://127.0.0.1:8791';
 export const DEMO = 'http://127.0.0.1:8792';
 export const DEMO1000 = 'http://127.0.0.1:8793';

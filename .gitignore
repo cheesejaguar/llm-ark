@@ -18,3 +18,4 @@ frontend/blob-report/
 .env
 # OS
 .DS_Store
+.claude/launch.json

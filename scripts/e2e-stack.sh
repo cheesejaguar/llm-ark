@@ -4,7 +4,7 @@
 # Setup codes are written to $E2E_DIR/*.code (LLM_ARK_SETUP_CODE_FILE), never logged.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-E2E_DIR="${E2E_DIR:-$here/frontend/test-results/e2e-stack}"
+E2E_DIR="${E2E_DIR:-/tmp/llm-ark-e2e}"
 rm -rf "$E2E_DIR"
 mkdir -p "$E2E_DIR"
 cd "$here/backend"
